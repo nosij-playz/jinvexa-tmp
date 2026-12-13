@@ -2,14 +2,13 @@ from urllib.parse import parse_qs, urlparse
 
 from youtube_transcript_api import YouTubeTranscriptApi
 
-from Connectors.jinvexa.ollama_config import get_ollama_settings, supports_vision
+from Connectors.jinvexa.llm_client import get_llm_settings
 
 
 class YouTubeTranscript:
 
     def __init__(self):
-
-        _, self.model = get_ollama_settings()
+        self.model = get_llm_settings()["model"]
 
     def _video_id(self, url):
 

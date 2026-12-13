@@ -1,12 +1,11 @@
 """Jinvexa AI Agents router mounted at /jinvexa inside the Agents container."""
 
-import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-import ollama
+import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -31,50 +30,83 @@ from Agents.jinvexa.MentoringAgent import MentoringAgent
 logger = logging.getLogger("Agents.jinvexa")
 
 
-class OllamaLLMClient:
-    """Ollama LLM Client configured via config.yaml + HashiCorp Vault."""
+class MultiProviderLLMClient:
+    """OpenAI-compatible LLM client with NVIDIA NIM primary and GroqCloud backup via Vault."""
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, timeout: float = 60.0):
         self.config = config
         self.model = config.get_model()
-        self.host = config.get_ollama_host()
-        logger.info("OllamaLLMClient initialized: model=%s host=%s", self.model, self.host)
+        self.timeout = timeout
+        logger.info(
+            "MultiProviderLLMClient initialized: primary=%s (%s) backup=%s (%s)",
+            self.config.get_model_provider(self.model),
+            self.model,
+            self.config.backup_provider,
+            self.config.get_backup_model(),
+        )
 
-    def _client(self) -> ollama.Client:
-        self.host = self.config.get_ollama_host()
-        return ollama.Client(host=self.host)
+    def _build_attempts(self) -> List[Tuple[str, str]]:
+        primary_provider = self.config.get_model_provider(self.model)
+        attempts: List[Tuple[str, str]] = [(primary_provider, self.model)]
+        if primary_provider != self.config.backup_provider:
+            attempts.append((self.config.backup_provider, self.config.get_backup_model()))
+        else:
+            attempts.append((self.config.default_provider, self.config.default_model))
+        return attempts
+
+    async def _call_openai_compatible(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        messages: List[Dict[str, str]],
+    ) -> str:
+        url = f"{base_url.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.3,
+            "max_tokens": 2000,
+        }
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+            data = resp.json()
+            return data["choices"][0]["message"]["content"]
 
     async def complete(self, prompt: str, system_prompt: Optional[str] = None) -> str:
-        messages = []
+        messages: List[Dict[str, str]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        try:
-            client = self._client()
-            response = await asyncio.to_thread(
-                client.chat,
-                model=self.model,
-                messages=messages,
-                options={"temperature": 0.3, "num_predict": 2000},
-            )
-            if hasattr(response, "message"):
-                if hasattr(response.message, "content"):
-                    return response.message.content
-                if isinstance(response.message, dict):
-                    return response.message.get("content", "")
-            elif isinstance(response, dict):
-                return response.get("message", {}).get("content", "")
-            return str(response)
-        except Exception as exc:
-            logger.error("Ollama API Error: %s", exc)
-            return json.dumps({
-                "main_topic": "General Learning",
-                "subtopics": [],
-                "domain": "General",
-                "difficulty": "intermediate",
-                "keywords": [],
-            })
+        errors: List[str] = []
+        for provider, model_id in self._build_attempts():
+            creds = self.config.get_provider_credentials(provider)
+            api_key = creds.get("api_key", "")
+            base_url = creds.get("base_url", "")
+            if not api_key or not base_url:
+                errors.append(f"{provider}: missing API key or base_url in Vault (secret/jinvexa/llm)")
+                continue
+            try:
+                return await self._call_openai_compatible(base_url, api_key, model_id, messages)
+            except Exception as exc:
+                logger.warning("LLM provider '%s' (%s) failed: %s; failing over...", provider, model_id, exc)
+                errors.append(f"{provider}({model_id}): {exc}")
+
+        logger.error("All LLM providers failed: %s", "; ".join(errors))
+        return json.dumps({
+            "main_topic": "General Learning",
+            "subtopics": [],
+            "domain": "General",
+            "difficulty": "intermediate",
+            "keywords": [],
+        })
 
     async def complete_with_json(self, prompt: str, system_prompt: Optional[str] = None) -> Dict[str, Any]:
         response = await self.complete(prompt, system_prompt)
@@ -93,7 +125,7 @@ class OllamaLLMClient:
 # ==================== INITIALIZE JINVEXA AGENTS ====================
 
 config = Config()
-llm_client = OllamaLLMClient(config)
+llm_client = MultiProviderLLMClient(config)
 memory = RemoteMemoryHandler(product="jinvexa")
 data_extractor = RemoteDataExtractor(product="jinvexa")
 tts_connector = RemoteTTSConnector(product="jinvexa")
@@ -208,11 +240,17 @@ class MentoringChatRequest(BaseModel):
 @router.get("/health")
 def health():
     instruction_files = sorted(p.name for p in INSTRUCTIONS_DIR.glob("*.md"))
+    nvidia_creds = config.get_provider_credentials("nvidia")
+    groq_creds = config.get_provider_credentials("groq")
     return {
         "status": "ok",
         "product": "jinvexa",
+        "primary_provider": config.get_model_provider(llm_client.model),
+        "backup_provider": config.backup_provider,
         "model": llm_client.model,
-        "ollama_host": config.get_ollama_host(),
+        "backup_model": config.get_backup_model(),
+        "nvidia_configured": bool(nvidia_creds.get("api_key")),
+        "groq_configured": bool(groq_creds.get("api_key")),
         "agents_loaded": list(AGENT_REGISTRY.keys()),
         "instruction_files": instruction_files,
     }
@@ -232,9 +270,15 @@ def list_instructions():
 @router.get("/models")
 def get_models():
     current = config.get_model()
+    nvidia_creds = config.get_provider_credentials("nvidia")
+    groq_creds = config.get_provider_credentials("groq")
     return {
         "current_model": current,
-        "ollama_host": config.get_ollama_host(),
+        "primary_provider": config.get_model_provider(current),
+        "backup_provider": config.backup_provider,
+        "backup_model": config.get_backup_model(),
+        "nvidia_configured": bool(nvidia_creds.get("api_key")),
+        "groq_configured": bool(groq_creds.get("api_key")),
         "description": config.get_model_description(current),
         "capabilities": config.get_model_capabilities(current),
         "type": config.get_model_type(current),
@@ -243,6 +287,7 @@ def get_models():
         "available_models": [
             {
                 "name": name,
+                "provider": config.get_model_provider(name),
                 "description": desc,
                 "is_vision": name in config.get_vision_models(),
             }
@@ -256,7 +301,7 @@ def select_model(req: SelectModelRequest):
     if not config.set_model(req.model_name):
         raise HTTPException(status_code=400, detail=f"Unknown model: {req.model_name}")
     llm_client.model = req.model_name
-    return {"status": "updated", "model": req.model_name}
+    return {"status": "updated", "model": req.model_name, "provider": config.get_model_provider(req.model_name)}
 
 
 # ==================== DISCOVERY ====================

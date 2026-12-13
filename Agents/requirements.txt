@@ -2,5 +2,4 @@ fastapi
 uvicorn[standard]
 httpx
 requests
-ollama
 PyYAML

@@ -31,9 +31,9 @@ class JinvexaApp:
         vault_client.wait_until_ready(max_wait_seconds=30)
 
         storage_cfg = vault_client.get_secret("jinvexa/storage")
-        ollama_cfg = vault_client.get_secret("jinvexa/ollama")
+        llm_cfg = vault_client.get_secret("jinvexa/llm")
         self.storage_type = storage_cfg.get("STORAGE_TYPE", "mongodb")
-        self.model = ollama_cfg.get("MODEL") or ollama_cfg.get("OLLAMA_MODEL") or "gemma4:31b-cloud"
+        self.model = llm_cfg.get("MODEL") or "nvidia/nemotron-3.5-lightning-30b-a3b"
 
         self.auth = AuthClient(product="jinvexa")
         self.backend = BackendClient(product="jinvexa")
@@ -413,10 +413,12 @@ class JinvexaApp:
             self.show_message(json.dumps(await self.agents.get_teaching_status(sid), indent=2))
 
     async def run_model_info(self):
-        self.show_section("🤖 OLLAMA MODEL INFO")
+        self.show_section("🤖 LLM PROVIDER INFO")
         info = await self.agents.get_model_info()
-        self.show_message(f"\n📌 Model: {info.get('current_model')}")
-        self.show_message(f"🌐 Ollama Host: {info.get('ollama_host')}")
+        self.show_message(f"\n📌 Active Model: {info.get('current_model')} ({info.get('primary_provider', 'nvidia').upper()})")
+        self.show_message(f"🛡️ Backup Provider: {info.get('backup_provider', 'groq').upper()} ({info.get('backup_model')})")
+        self.show_message(f"🔑 NVIDIA NIM Key Configured: {info.get('nvidia_configured')}")
+        self.show_message(f"🔑 GroqCloud Key Configured: {info.get('groq_configured')}")
 
     async def run_mode_change_model(self):
         self.show_section("🤖 CHANGE MODEL")
@@ -424,7 +426,7 @@ class JinvexaApp:
         models = info.get("available_models", [])
         for i, m in enumerate(models, 1):
             marker = "▶ " if m["name"] == info.get("current_model") else "  "
-            self.show_message(f"{marker}{i}. {m['name']} - {m.get('description', '')}")
+            self.show_message(f"{marker}{i}. [{m.get('provider', '').upper()}] {m['name']} - {m.get('description', '')}")
         c = self.get_user_input("\n🔍 Enter model number (or Enter to cancel)")
         if c.isdigit() and 0 < int(c) <= len(models):
             selected = models[int(c) - 1]["name"]

@@ -1,37 +1,55 @@
-default_model: gemma4:31b-cloud
-default_ollama_host: http://host.docker.internal:11434
+default_provider: nvidia
+backup_provider: groq
+default_model: nvidia/nemotron-3.5-lightning-30b-a3b
+default_vision_model: meta/llama-3.2-11b-vision-instruct
+default_backup_model: openai/gpt-oss-20b
+
+providers:
+  nvidia:
+    name: "NVIDIA NIM"
+    base_url: "https://integrate.api.nvidia.com/v1"
+    api_key_vault_field: "NVIDIA_API_KEY"
+  groq:
+    name: "GroqCloud"
+    base_url: "https://api.groq.com/openai/v1"
+    api_key_vault_field: "GROQ_API_KEY"
 
 vision_models:
-  - gemma4:31b-cloud
-  - minimax-m3:cloud
+  - meta/llama-3.2-11b-vision-instruct
 
 models:
-  gemma4:31b-cloud:
-    description: "Gemma4 31B - Google's open model with vision support"
+  nvidia/nemotron-3.5-lightning-30b-a3b:
+    provider: nvidia
+    description: "NVIDIA Nemotron 3.5 Lightning 30B (Primary Free NIM)"
+    capabilities: [text]
+    type: text
+
+  deepseek-ai/deepseek-v4-flash:
+    provider: nvidia
+    description: "DeepSeek V4 Flash via NVIDIA NIM (Primary Free NIM)"
+    capabilities: [text]
+    type: text
+
+  meta/llama-3.2-11b-vision-instruct:
+    provider: nvidia
+    description: "Llama 3.2 11B Vision Instruct via NVIDIA NIM (Vision / OCR)"
     capabilities: [text, vision, ocr, document_scan]
     type: vision
 
-  minimax-m3:cloud:
-    description: "MiniMax M3 - MiniMax model with vision support"
-    capabilities: [text, vision, ocr, document_scan]
-    type: vision
-
-  gpt-oss:20b-cloud:
-    description: "GPT-OSS 20B - Cloud optimized, text-only"
+  openai/gpt-oss-20b:
+    provider: groq
+    description: "GPT-OSS 20B via GroqCloud (Fast Free Backup)"
     capabilities: [text]
     type: text
 
-  gpt-oss:120b-cloud:
-    description: "GPT-OSS 120B - Large cloud model, text-only"
+  openai/gpt-oss-120b:
+    provider: groq
+    description: "GPT-OSS 120B via GroqCloud (Large Free Backup)"
     capabilities: [text]
     type: text
 
-  nemotron-3-super:cloud:
-    description: "Nemotron 3 Super - NVIDIA's model, text-only"
-    capabilities: [text]
-    type: text
-
-  nemotron-3-nano:30b-cloud:
-    description: "Nemotron 3 Nano 30B - Fast cloud model, text-only"
+  llama-3.3-70b-versatile:
+    provider: groq
+    description: "Llama 3.3 70B Versatile via GroqCloud (Free Backup)"
     capabilities: [text]
     type: text

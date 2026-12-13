@@ -75,7 +75,7 @@ path "secret/data/jinvexa/mongodb" {
 path "secret/data/jinvexa/storage" {
   capabilities = ["read"]
 }
-path "secret/data/jinvexa/ollama" {
+path "secret/data/jinvexa/llm" {
   capabilities = ["read"]
 }
 path "secret/data/jinvexa/services" {
@@ -84,7 +84,7 @@ path "secret/data/jinvexa/services" {
 EOF
 
 vault policy write jinvexa-agents - <<'EOF'
-path "secret/data/jinvexa/ollama" {
+path "secret/data/jinvexa/llm" {
   capabilities = ["read", "create", "update"]
 }
 path "secret/data/jinvexa/storage" {
@@ -96,7 +96,7 @@ path "secret/data/jinvexa/services" {
 EOF
 
 vault policy write jinvexa-app - <<'EOF'
-path "secret/data/jinvexa/ollama" {
+path "secret/data/jinvexa/llm" {
   capabilities = ["read", "create", "update"]
 }
 path "secret/data/jinvexa/storage" {
@@ -127,11 +127,17 @@ provision_approle "agents" "jinvexa-agents"
 provision_approle "app" "jinvexa-app"
 
 # Seed default configuration entries if missing (never overwrites existing secrets)
-if ! vault kv get secret/jinvexa/ollama >/dev/null 2>&1; then
-  vault kv put secret/jinvexa/ollama \
-    OLLAMA_MODEL="gemma4:31b-cloud" \
-    MODEL="gemma4:31b-cloud" \
-    OLLAMA_HOST="http://host.docker.internal:11434" >/dev/null
+if ! vault kv get secret/jinvexa/llm >/dev/null 2>&1; then
+  vault kv put secret/jinvexa/llm \
+    PRIMARY_PROVIDER="nvidia" \
+    NVIDIA_BASE_URL="https://integrate.api.nvidia.com/v1" \
+    NVIDIA_API_KEY="" \
+    BACKUP_PROVIDER="groq" \
+    GROQ_BASE_URL="https://api.groq.com/openai/v1" \
+    GROQ_API_KEY="" \
+    MODEL="nvidia/nemotron-3.5-lightning-30b-a3b" \
+    BACKUP_MODEL="openai/gpt-oss-20b" \
+    VISION_MODEL="meta/llama-3.2-11b-vision-instruct" >/dev/null
 fi
 
 if ! vault kv get secret/jinvexa/storage >/dev/null 2>&1; then

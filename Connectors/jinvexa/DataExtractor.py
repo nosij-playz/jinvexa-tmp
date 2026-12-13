@@ -17,8 +17,8 @@ class DataExtract:
         Initialize DataExtractor with an optional LLM client.
         
         Args:
-            llm_client: The OllamaLLMClient instance from app.py
-                       Used for image OCR and other AI-powered extractions
+            llm_client: Optional LLM client or settings provider for image OCR
+                       and other AI-powered extractions
         """
         self.llm_client = llm_client
         

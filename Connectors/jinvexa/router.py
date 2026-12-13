@@ -17,7 +17,7 @@ from Connectors.jinvexa.db_config import mongodb
 from Connectors.jinvexa.files_client import FilesContainerClient
 from Connectors.jinvexa.models.SessionMemory import SessionMemory
 from Connectors.jinvexa.models.UserProfile import UserProfile
-from Connectors.jinvexa.ollama_config import get_ollama_settings
+from Connectors.jinvexa.llm_client import get_llm_settings
 from Connectors.jinvexa.tts import TextToSpeech
 
 storage_cfg = vault_client.get_secret("jinvexa/storage")
@@ -131,14 +131,14 @@ class AddMentoringMessageRequest(BaseModel):
 
 @router.get("/health")
 def health():
-    host, model = get_ollama_settings()
+    llm = get_llm_settings()
     return {
         "status": "ok",
         "product": "jinvexa",
         "storage_type": memory_handler.storage_type,
         "mongodb_connected": mongodb.is_connected(),
-        "ollama_host": host,
-        "model": model,
+        "primary_provider": llm["primary_provider"],
+        "vision_model": llm["vision_model"],
     }
 
 
