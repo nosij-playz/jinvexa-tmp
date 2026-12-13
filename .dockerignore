@@ -1,0 +1,9 @@
+.git
+__pycache__
+*.pyc
+*.pyo
+.env
+venv
+learn_files
+memory_storage
+profiles

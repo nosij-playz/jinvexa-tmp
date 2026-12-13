@@ -1,0 +1,37 @@
+default_model: gemma4:31b-cloud
+default_ollama_host: http://host.docker.internal:11434
+
+vision_models:
+  - gemma4:31b-cloud
+  - minimax-m3:cloud
+
+models:
+  gemma4:31b-cloud:
+    description: "Gemma4 31B - Google's open model with vision support"
+    capabilities: [text, vision, ocr, document_scan]
+    type: vision
+
+  minimax-m3:cloud:
+    description: "MiniMax M3 - MiniMax model with vision support"
+    capabilities: [text, vision, ocr, document_scan]
+    type: vision
+
+  gpt-oss:20b-cloud:
+    description: "GPT-OSS 20B - Cloud optimized, text-only"
+    capabilities: [text]
+    type: text
+
+  gpt-oss:120b-cloud:
+    description: "GPT-OSS 120B - Large cloud model, text-only"
+    capabilities: [text]
+    type: text
+
+  nemotron-3-super:cloud:
+    description: "Nemotron 3 Super - NVIDIA's model, text-only"
+    capabilities: [text]
+    type: text
+
+  nemotron-3-nano:30b-cloud:
+    description: "Nemotron 3 Nano 30B - Fast cloud model, text-only"
+    capabilities: [text]
+    type: text

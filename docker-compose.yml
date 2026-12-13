@@ -1,0 +1,154 @@
+services:
+  vault:
+    build:
+      context: .
+      dockerfile: vault/Dockerfile
+    container_name: vault
+    cap_add:
+      - IPC_LOCK
+    ports:
+      - "8200:8200"
+    volumes:
+      - vault_data:/vault/file
+      - vault_keys:/vault/keys
+      - vault_auth_db:/vault/auth-out/files
+      - vault_auth_connectors:/vault/auth-out/connectors
+      - vault_auth_agents:/vault/auth-out/agents
+      - vault_auth_app:/vault/auth-out/app
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null && test -s /vault/auth-out/app/secret_id"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  files:
+    build:
+      context: .
+      dockerfile: Files/Dockerfile
+    container_name: FILES
+    volumes:
+      - files_data:/data
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  connectors:
+    build:
+      context: .
+      dockerfile: Connectors/Dockerfile
+    container_name: connectors
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_ROLE_ID_FILE: /vault/auth/role_id
+      VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+    volumes:
+      - vault_auth_connectors:/vault/auth:ro
+    ports:
+      - "8002:8002"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      vault:
+        condition: service_healthy
+      files:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  agents:
+    build:
+      context: .
+      dockerfile: Agents/Dockerfile
+    container_name: agents
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_ROLE_ID_FILE: /vault/auth/role_id
+      VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+    volumes:
+      - vault_auth_agents:/vault/auth:ro
+    ports:
+      - "8001:8001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      vault:
+        condition: service_healthy
+      files:
+        condition: service_healthy
+      connectors:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: App/Dockerfile
+    container_name: app
+    stdin_open: true
+    tty: true
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_ROLE_ID_FILE: /vault/auth/role_id
+      VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+    volumes:
+      - vault_auth_app:/vault/auth:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      vault:
+        condition: service_healthy
+      files:
+        condition: service_healthy
+      connectors:
+        condition: service_healthy
+      agents:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+volumes:
+  vault_data:
+  vault_keys:
+  vault_auth_db:
+  vault_auth_connectors:
+  vault_auth_agents:
+  vault_auth_app:
+  files_data:
+
+networks:
+  jinvexa-net:
+    driver: bridge

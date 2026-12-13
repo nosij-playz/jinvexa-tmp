@@ -1,0 +1,25 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir --default-timeout=60 --retries=5 \
+    fastapi "uvicorn[standard]" python-multipart httpx requests ollama pymongo dnspython edge-tts
+
+RUN pip install --no-cache-dir --default-timeout=60 --retries=5 \
+    youtube-transcript-api beautifulsoup4 lxml trafilatura python-docx readability-lxml markdownify
+
+RUN pip install --no-cache-dir --default-timeout=60 --retries=5 PyMuPDF
+
+RUN pip install --no-cache-dir --default-timeout=60 --retries=5 playwright \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Connectors /app/Connectors
+
+ENV PYTHONPATH=/app
+
+EXPOSE 8002
+
+CMD ["uvicorn", "Connectors.connectors:app", "--host", "0.0.0.0", "--port", "8002"]

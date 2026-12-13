@@ -1,0 +1,1 @@
+"""Jinvexa App product package."""
