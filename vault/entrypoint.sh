@@ -153,7 +153,13 @@ if ! vault kv get secret/jinvexa/services >/dev/null 2>&1; then
     FILES_SERVICE_URL="http://files:8003" \
     CONNECTORS_SERVICE_URL="http://connectors:8002" \
     AGENTS_SERVICE_URL="http://agents:8001" \
-    APP_SERVICE_URL="http://app:8000" >/dev/null
+    APP_SERVICE_URL="http://app:8000" \
+    CORS_ORIGINS="http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173" \
+    JWT_SECRET="$(cat /proc/sys/kernel/random/uuid)-$(cat /proc/sys/kernel/random/uuid)" >/dev/null
+elif ! vault kv get -field=JWT_SECRET secret/jinvexa/services >/dev/null 2>&1; then
+  vault kv patch secret/jinvexa/services \
+    CORS_ORIGINS="http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173" \
+    JWT_SECRET="$(cat /proc/sys/kernel/random/uuid)-$(cat /proc/sys/kernel/random/uuid)" >/dev/null
 fi
 
 if ! vault kv get secret/jinvexa/mongodb >/dev/null 2>&1; then

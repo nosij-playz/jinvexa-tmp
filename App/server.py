@@ -1,4 +1,4 @@
-"""Gateway/health server for the App container; interactive CLI runs via `python App/jinvexa/app.py`."""
+"""Gateway/BFF FastAPI server for the App container; mounts product routers and serves /health."""
 
 import os
 import sys
@@ -6,16 +6,33 @@ from pathlib import Path
 
 import requests
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from App.vault_client import vault_client
+from App.jinvexa.security import get_cors_origins
+from App.jinvexa.router import router as jinvexa_router
 
 vault_client.wait_until_ready(max_wait_seconds=30)
 
-app = FastAPI(title="Platform App Gateway", version="1.0.0")
+app = FastAPI(
+    title="Jinvexa Platform App BFF API",
+    description="Web-facing FastAPI Backend-for-Frontend gateway fronting Agents, Connectors, FILES, and Vault.",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(jinvexa_router)
 
 
 def _probe(url: str) -> dict:

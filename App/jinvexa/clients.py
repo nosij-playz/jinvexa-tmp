@@ -18,6 +18,11 @@ def _service_base(key: str, default: str, product: str = "jinvexa") -> str:
     return f"{base}/{product}"
 
 
+def _service_root(key: str, default: str) -> str:
+    services = vault_client.get_secret("jinvexa/services")
+    return (services.get(key) or os.environ.get(key) or default).rstrip("/")
+
+
 @dataclass
 class UserProfile:
     user_id: str
@@ -117,10 +122,22 @@ class BackendClient:
         r.raise_for_status()
         return [SessionMemory.from_dict(s) for s in r.json().get("sessions", [])]
 
+    def get_session(self, session_id: str) -> Optional[SessionMemory]:
+        r = requests.get(f"{self.base_url}/sessions/{session_id}", timeout=self.timeout)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return SessionMemory.from_dict(r.json()["session"])
+
     def get_manifest(self, session_id: str) -> dict:
         r = requests.get(f"{self.base_url}/files/manifests/{session_id}", timeout=self.timeout)
         r.raise_for_status()
         return r.json()
+
+    def get_lesson_content(self, lesson_file: str) -> str:
+        r = requests.post(f"{self.base_url}/files/lessons/read", json={"lesson_file": lesson_file}, timeout=self.timeout)
+        r.raise_for_status()
+        return r.json().get("content", "")
 
     def upload_source_file(self, local_path: str) -> Dict[str, Any]:
         p = Path(local_path)
@@ -129,10 +146,64 @@ class BackendClient:
         r.raise_for_status()
         return r.json()
 
+    def upload_source_bytes(self, filename: str, content: bytes, content_type: str = "application/octet-stream") -> Dict[str, Any]:
+        r = requests.post(
+            f"{self.base_url}/files/uploads",
+            files={"file": (Path(filename or "upload.bin").name, content, content_type or "application/octet-stream")},
+            timeout=60,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def list_assignments(self, session_id: str) -> List[Dict[str, Any]]:
+        r = requests.get(f"{self.base_url}/assignments/session/{session_id}", timeout=self.timeout)
+        r.raise_for_status()
+        return r.json().get("assignments", [])
+
+    def get_assignment(self, assignment_id: str) -> Optional[Dict[str, Any]]:
+        r = requests.get(f"{self.base_url}/assignments/{assignment_id}", timeout=self.timeout)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json().get("assignment")
+
+    def get_user_results(self, user_id: str) -> List[Dict[str, Any]]:
+        r = requests.get(f"{self.base_url}/results/user/{user_id}", timeout=self.timeout)
+        r.raise_for_status()
+        return r.json().get("results", [])
+
+    def get_mentoring_messages(self, conversation_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        r = requests.get(
+            f"{self.base_url}/mentoring/conversations/{conversation_id}/messages",
+            params={"limit": limit},
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        return r.json().get("messages", [])
+
     def extract(self, source: str) -> Dict[str, Any]:
         r = requests.post(f"{self.base_url}/extract", json={"source": source, "original_source": source}, timeout=120)
         r.raise_for_status()
         return r.json()
+
+
+class FilesProxyClient:
+    """Streams generated audio and artifact files from the internal FILES container."""
+
+    def __init__(self, product: str = "jinvexa", timeout: int = 60):
+        self.product = product
+        self.root_url = _service_root("FILES_SERVICE_URL", "http://files:8003")
+        self.timeout = timeout
+
+    def fetch_file(self, category: str, filename: str) -> requests.Response:
+        clean_name = filename.lstrip("/")
+        prefix = f"{self.product}/{category}/"
+        if clean_name.startswith(prefix):
+            clean_name = clean_name[len(prefix):]
+        return requests.get(
+            f"{self.root_url}/files/{self.product}/{category}/{clean_name}",
+            timeout=self.timeout,
+        )
 
 
 class AgentsClient:
