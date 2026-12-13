@@ -25,7 +25,7 @@ class Config:
         self.default_provider = raw.get("default_provider", "nvidia")
         self.backup_provider = raw.get("backup_provider", "groq")
         self.default_model = raw.get("default_model", "nvidia/nemotron-3.5-lightning-30b-a3b")
-        self.default_vision_model = raw.get("default_vision_model", "meta/llama-3.2-11b-vision-instruct")
+        self.default_vision_model = raw.get("default_vision_model", "nvidia/nemotron-3.5-super-vl-120b-a12b")
         self.default_backup_model = raw.get("default_backup_model", "openai/gpt-oss-20b")
 
         llm_cfg = vault_client.get_secret(self.VAULT_LLM_PATH)

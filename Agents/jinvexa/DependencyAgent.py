@@ -1,6 +1,8 @@
 # D:\Jinvexa\Agents\DependencyAgent.py
 
+import asyncio
 import json
+import re
 from typing import Dict, List, Any, Optional, Set
 from collections import defaultdict
 
@@ -43,62 +45,63 @@ class DependencyAgent(BaseAgent):
         main_topic: str,
         subtopics: List[str]
     ) -> KnowledgeGraph:
-        """Build a complete dependency graph"""
-        
+        """Build a complete dependency graph concurrently across concepts."""
         graph = KnowledgeGraph()
-        all_concepts = [main_topic] + subtopics
-        
-        # Add all concepts as nodes
+        all_concepts = [c for c in ([main_topic] + subtopics) if c]
+
+        def _ensure_node(concept_name: str) -> str:
+            cid = concept_name.lower().replace(" ", "_")
+            if cid not in graph.nodes:
+                graph.add_node(KnowledgeNode(id=cid, name=concept_name, difficulty="intermediate"))
+            return cid
+
         for concept in all_concepts:
-            if concept not in graph.nodes:
-                node = KnowledgeNode(
-                    id=concept.lower().replace(" ", "_"),
-                    name=concept,
-                    difficulty="intermediate"
-                )
-                graph.add_node(node)
-        
-        # Get dependencies for each concept
-        for concept in all_concepts:
-            deps = await self._get_dependencies(concept)
-            
-            # Add dependency nodes
+            _ensure_node(concept)
+
+        sem = asyncio.Semaphore(2)
+        deps_cache: Dict[str, List[str]] = {}
+
+        async def _cached_deps(name: str) -> List[str]:
+            key = name.strip().lower()
+            if key in deps_cache:
+                return deps_cache[key]
+            async with sem:
+                res = await self._get_dependencies(name)
+            deps_cache[key] = res
+            return res
+
+        first_level = await asyncio.gather(*(_cached_deps(c) for c in all_concepts))
+        unique_deps: List[str] = []
+        seen_deps: Set[str] = {c.strip().lower() for c in all_concepts}
+        for concept, deps in zip(all_concepts, first_level):
+            concept_id = _ensure_node(concept)
             for dep in deps:
-                dep_id = dep.lower().replace(" ", "_")
-                if dep_id not in graph.nodes:
-                    node = KnowledgeNode(
-                        id=dep_id,
-                        name=dep,
-                        difficulty="intermediate"
-                    )
-                    graph.add_node(node)
-                
-                # Add edge: concept depends on dep
-                concept_id = concept.lower().replace(" ", "_")
+                dep_id = _ensure_node(dep)
                 graph.add_edge(concept_id, dep_id)
-                
-                # Recursively get deeper dependencies
-                if self.config.get("recursive", True):
-                    deeper_deps = await self._get_dependencies(dep)
-                    for deeper_dep in deeper_deps:
-                        deeper_id = deeper_dep.lower().replace(" ", "_")
-                        if deeper_id not in graph.nodes:
-                            node = KnowledgeNode(
-                                id=deeper_id,
-                                name=deeper_dep,
-                                difficulty="intermediate"
-                            )
-                            graph.add_node(node)
-                        graph.add_edge(dep_id, deeper_id)
-        
+                key = dep.strip().lower()
+                if key not in seen_deps:
+                    seen_deps.add(key)
+                    unique_deps.append(dep)
+
+        if self.config.get("recursive", True) and unique_deps:
+            second_level = await asyncio.gather(*(_cached_deps(d) for d in unique_deps[:6]))
+            for dep, deeper_deps in zip(unique_deps[:6], second_level):
+                dep_id = _ensure_node(dep)
+                for deeper_dep in deeper_deps:
+                    deeper_id = _ensure_node(deeper_dep)
+                    graph.add_edge(dep_id, deeper_id)
+
         return graph
     
     async def _get_dependencies(self, concept: str) -> List[str]:
         """Get dependencies for a concept"""
         
-        # Check known dependencies first
+        # Check known dependencies first (exact or case-insensitive)
         if concept in self.known_dependencies:
             return self.known_dependencies[concept]
+        lower_map = {k.lower(): v for k, v in self.known_dependencies.items()}
+        if concept.strip().lower() in lower_map:
+            return lower_map[concept.strip().lower()]
         
         # Use LLM if available
         if self.llm:
@@ -121,11 +124,11 @@ class DependencyAgent(BaseAgent):
         
         try:
             response = await self.llm.complete(prompt)
-            # Parse JSON list
-            deps = json.loads(response)
+            match = re.search(r"\[.*\]", response, re.DOTALL)
+            deps = json.loads(match.group() if match else response)
             if isinstance(deps, list):
-                return deps
-        except:
+                return [str(d) for d in deps]
+        except Exception:
             pass
         
         return []

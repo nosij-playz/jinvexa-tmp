@@ -1,5 +1,6 @@
 """Jinvexa AI Agents router mounted at /jinvexa inside the Agents container."""
 
+import asyncio
 import json
 import logging
 import re
@@ -33,10 +34,11 @@ logger = logging.getLogger("Agents.jinvexa")
 class MultiProviderLLMClient:
     """OpenAI-compatible LLM client with NVIDIA NIM primary and GroqCloud backup via Vault."""
 
-    def __init__(self, config: Config, timeout: float = 60.0):
+    def __init__(self, config: Config, timeout: float = 25.0, max_concurrency: int = 3):
         self.config = config
         self.model = config.get_model()
         self.timeout = timeout
+        self._semaphore = asyncio.Semaphore(max_concurrency)
         logger.info(
             "MultiProviderLLMClient initialized: primary=%s (%s) backup=%s (%s)",
             self.config.get_model_provider(self.model),
@@ -70,14 +72,43 @@ class MultiProviderLLMClient:
             "model": model,
             "messages": messages,
             "temperature": 0.3,
-            "max_tokens": 2000,
+            "max_tokens": 4096,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-            data = resp.json()
-            return data["choices"][0]["message"]["content"]
+        if model.startswith("nvidia/"):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        async with self._semaphore:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                for attempt in range(2):
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 429 and attempt == 0:
+                        wait_s = self._parse_retry_after(resp)
+                        logger.warning("Rate limit (429) on %s; retrying once in %.2fs", model, wait_s)
+                        await asyncio.sleep(wait_s)
+                        continue
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                    data = resp.json()
+                    content = data["choices"][0]["message"].get("content")
+                    if not content or not str(content).strip():
+                        raise RuntimeError(f"Empty content returned by model '{model}'")
+                    return str(content)
+        raise RuntimeError(f"Exhausted retries for model '{model}'")
+
+    @staticmethod
+    def _parse_retry_after(resp: httpx.Response) -> float:
+        header = resp.headers.get("retry-after")
+        if header:
+            try:
+                return max(0.5, min(float(header), 4.0))
+            except ValueError:
+                pass
+        match = re.search(r"try again in\s+([0-9.]+)s", resp.text, re.IGNORECASE)
+        if match:
+            try:
+                return max(0.5, min(float(match.group(1)) + 0.3, 4.5))
+            except ValueError:
+                pass
+        return 2.0
 
     async def complete(self, prompt: str, system_prompt: Optional[str] = None) -> str:
         messages: List[Dict[str, str]] = []

@@ -137,7 +137,7 @@ if ! vault kv get secret/jinvexa/llm >/dev/null 2>&1; then
     GROQ_API_KEY="" \
     MODEL="nvidia/nemotron-3.5-lightning-30b-a3b" \
     BACKUP_MODEL="openai/gpt-oss-20b" \
-    VISION_MODEL="meta/llama-3.2-11b-vision-instruct" >/dev/null
+    VISION_MODEL="nvidia/nemotron-3.5-super-vl-120b-a12b" >/dev/null
 fi
 
 if ! vault kv get secret/jinvexa/storage >/dev/null 2>&1; then

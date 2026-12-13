@@ -84,7 +84,7 @@ def main():
         "GROQ_API_KEY": args.groq_key or vals.get("GROQ_API_KEY", ""),
         "MODEL": vals.get("MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         "BACKUP_MODEL": vals.get("BACKUP_MODEL", "openai/gpt-oss-20b"),
-        "VISION_MODEL": vals.get("VISION_MODEL", "meta/llama-3.2-11b-vision-instruct"),
+        "VISION_MODEL": vals.get("VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     })
     print("Seeded secret/jinvexa/llm into Vault.")
 

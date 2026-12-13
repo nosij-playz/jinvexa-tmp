@@ -9,7 +9,7 @@ import requests
 
 from Connectors.vault_client import vault_client
 
-VISION_MODELS = {"meta/llama-3.2-11b-vision-instruct"}
+VISION_MODELS = {"nvidia/nemotron-3.5-super-vl-120b-a12b"}
 
 
 def get_llm_settings() -> Dict[str, str]:
@@ -21,7 +21,7 @@ def get_llm_settings() -> Dict[str, str]:
         "groq_base_url": cfg.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/"),
         "groq_api_key": cfg.get("GROQ_API_KEY", ""),
         "model": cfg.get("MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
-        "vision_model": cfg.get("VISION_MODEL", "meta/llama-3.2-11b-vision-instruct"),
+        "vision_model": cfg.get("VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     }
 
 

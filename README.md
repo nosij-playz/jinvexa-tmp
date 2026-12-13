@@ -24,7 +24,7 @@ Full containerized **Jinvexa** product stack built on the Echelon `PLATFORM-img`
 ## 2. LLM Provider & Vault Configuration
 
 - **Zero `.env` files** inside runtime containers (`FILES`, `connectors`, `agents`, `app`).
-- **Primary Provider:** NVIDIA NIM (`https://integrate.api.nvidia.com/v1`), default chat model `nvidia/nemotron-3.5-lightning-30b-a3b`, default vision model `meta/llama-3.2-11b-vision-instruct`.
+- **Primary Provider:** NVIDIA NIM (`https://integrate.api.nvidia.com/v1`), default chat model `nvidia/nemotron-3.5-lightning-30b-a3b`, default vision model `nvidia/nemotron-3.5-super-vl-120b-a12b`.
 - **Backup Provider (Automatic Failover):** GroqCloud (`https://api.groq.com/openai/v1`), default backup model `openai/gpt-oss-20b`.
 - **Vault Secret Path:** `secret/jinvexa/llm`
   - `PRIMARY_PROVIDER`, `NVIDIA_BASE_URL`, `NVIDIA_API_KEY`

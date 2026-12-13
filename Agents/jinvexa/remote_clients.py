@@ -183,6 +183,20 @@ class RemoteMemoryHandler:
     def get_mentoring_session_topic(self, session_id: str) -> str:
         return self._req("GET", f"/mentoring/session-topic/{session_id}").json().get("topic", "Unknown Topic")
 
+    def garbage_collect_mentoring(
+        self, max_conversation_age_days: int = 30, max_messages_per_session: int = 200
+    ) -> None:
+        """Remote mentoring history trimming is handled per-conversation by Connectors/FILES."""
+        return None
+
+    def close_mentoring_db(self) -> None:
+        """Remote HTTP client holds no persistent local SQLite connection."""
+        return None
+
+    def list_generated_lessons(self, session_id: str) -> list:
+        manifest = self.get_manifest(session_id)
+        return manifest.get("watch_order", []) if isinstance(manifest, dict) else []
+
 
 class RemoteDataExtractor:
     def __init__(self, product: str = "jinvexa", timeout: int = 120):

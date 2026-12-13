@@ -50,6 +50,17 @@ class LearningDiscoveryAgent(BaseAgent):
         
         # Question templates
         self.question_templates = self._load_question_templates()
+
+    def _create_session_id(self, user_id: str, mode: str, user_profile: Optional[UserProfile]) -> str:
+        """Create a persisted memory session (if configured) and always return its string session_id."""
+        if not self.memory:
+            return f"{user_id}_{datetime.now().timestamp()}"
+        created = self.memory.create_session(
+            user_id=user_id,
+            mode=mode,
+            user_profile=user_profile,
+        )
+        return created.session_id if hasattr(created, "session_id") else str(created)
     
     # ==================== IMPLEMENT ABSTRACT METHOD ====================
     
@@ -320,14 +331,7 @@ class LearningDiscoveryAgent(BaseAgent):
             user_profile = UserProfile(user_id=user_id)
         
         # Create session in memory
-        if self.memory:
-            session_id = self.memory.create_session(
-                user_id=user_id,
-                mode="goal",
-                user_profile=user_profile
-            )
-        else:
-            session_id = f"{user_id}_{datetime.now().timestamp()}"
+        session_id = self._create_session_id(user_id=user_id, mode="goal", user_profile=user_profile)
         
         # Process goal
         self._log(f"Analyzing goal: {goal_statement}")
@@ -394,14 +398,7 @@ class LearningDiscoveryAgent(BaseAgent):
             user_profile = UserProfile(user_id=user_id)
         
         # Create session in memory
-        if self.memory:
-            session_id = self.memory.create_session(
-                user_id=user_id,
-                mode="reference",
-                user_profile=user_profile
-            )
-        else:
-            session_id = f"{user_id}_{datetime.now().timestamp()}"
+        session_id = self._create_session_id(user_id=user_id, mode="reference", user_profile=user_profile)
         
         # Extract data
         self._log(f"Extracting data from: {source}")
@@ -1625,14 +1622,7 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
             user_profile = UserProfile(user_id=user_id)
         
         # Create session
-        if self.memory:
-            session_id = self.memory.create_session(
-                user_id=user_id,
-                mode="goal",
-                user_profile=user_profile
-            )
-        else:
-            session_id = f"{user_id}_{datetime.now().timestamp()}"
+        session_id = self._create_session_id(user_id=user_id, mode="goal", user_profile=user_profile)
         
         # Extract concepts from goal using LLM
         self.log_reasoning("Analyzing user request...", f"User wants to learn: {goal_statement}", "thinking")
@@ -1716,14 +1706,7 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
             user_profile = UserProfile(user_id=user_id)
         
         # Create session
-        if self.memory:
-            session_id = self.memory.create_session(
-                user_id=user_id,
-                mode="reference",
-                user_profile=user_profile
-            )
-        else:
-            session_id = f"{user_id}_{datetime.now().timestamp()}"
+        session_id = self._create_session_id(user_id=user_id, mode="reference", user_profile=user_profile)
         
         # Extract data from source
         self.log_reasoning("Extracting source content...", f"Source: {source}", "thinking")

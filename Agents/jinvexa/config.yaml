@@ -1,7 +1,7 @@
 default_provider: nvidia
 backup_provider: groq
 default_model: nvidia/nemotron-3.5-lightning-30b-a3b
-default_vision_model: meta/llama-3.2-11b-vision-instruct
+default_vision_model: nvidia/nemotron-3.5-super-vl-120b-a12b
 default_backup_model: openai/gpt-oss-20b
 
 providers:
@@ -15,7 +15,7 @@ providers:
     api_key_vault_field: "GROQ_API_KEY"
 
 vision_models:
-  - meta/llama-3.2-11b-vision-instruct
+  - nvidia/nemotron-3.5-super-vl-120b-a12b
 
 models:
   nvidia/nemotron-3.5-lightning-30b-a3b:
@@ -24,15 +24,15 @@ models:
     capabilities: [text]
     type: text
 
-  deepseek-ai/deepseek-v4-flash:
+  minimaxai/minimax-m3.1-flash:
     provider: nvidia
-    description: "DeepSeek V4 Flash via NVIDIA NIM (Primary Free NIM)"
+    description: "MiniMax M3.1 Flash via NVIDIA NIM (Non-Reasoning Free NIM)"
     capabilities: [text]
     type: text
 
-  meta/llama-3.2-11b-vision-instruct:
+  nvidia/nemotron-3.5-super-vl-120b-a12b:
     provider: nvidia
-    description: "Llama 3.2 11B Vision Instruct via NVIDIA NIM (Vision / OCR)"
+    description: "NVIDIA Nemotron 3.5 Super VL 120B (Vision / OCR)"
     capabilities: [text, vision, ocr, document_scan]
     type: vision
 
@@ -42,14 +42,14 @@ models:
     capabilities: [text]
     type: text
 
-  openai/gpt-oss-120b:
+  qwen/qwen3.8-27b:
     provider: groq
-    description: "GPT-OSS 120B via GroqCloud (Large Free Backup)"
+    description: "Qwen 3.8 27B via GroqCloud (Free Backup)"
     capabilities: [text]
     type: text
 
-  llama-3.3-70b-versatile:
+  openai/gpt-oss-120b:
     provider: groq
-    description: "Llama 3.3 70B Versatile via GroqCloud (Free Backup)"
+    description: "GPT-OSS 120B via GroqCloud (Large Free Backup)"
     capabilities: [text]
     type: text
