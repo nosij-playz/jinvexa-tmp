@@ -1,16 +1,15 @@
 """
-Optional helper to seed Jinvexa credentials (MongoDB, NVIDIA NIM, GroqCloud, Storage)
-into the HashiCorp Vault container via HTTP API. Runtime containers NEVER read .env.
+Helper to seed Jinvexa credentials (MongoDB, NVIDIA NIM, GroqCloud) into the
+HashiCorp Vault container via `docker exec vault` (works even when port 8200
+is internal-only on the Docker network). Runtime containers NEVER read .env.
 """
 
 import argparse
+import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from typing import Dict
-
-import requests
 
 
 def parse_env_file(path: Path) -> Dict[str, str]:
@@ -31,26 +30,27 @@ def parse_env_file(path: Path) -> Dict[str, str]:
     return values
 
 
-def get_root_token(container: str) -> str:
-    res = subprocess.run(
-        f"docker exec {container} cat /vault/keys/root.token",
-        capture_output=True, text=True, shell=True,
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"Could not read Vault root token: {res.stderr or res.stdout}")
-    return res.stdout.strip()
-
-
-def vault_put(addr: str, token: str, secret_path: str, data: Dict[str, str]) -> None:
+def vault_put_exec(container: str, secret_path: str, data: Dict[str, str]) -> None:
     clean_path = secret_path.removeprefix("secret/").strip("/")
-    resp = requests.post(
-        f"{addr.rstrip('/')}/v1/secret/data/{clean_path}",
-        headers={"X-Vault-Token": token},
-        json={"data": data},
-        timeout=10,
+    payload = json.dumps({"data": data})
+    cmd = (
+        f"docker exec -i {container} sh -c "
+        f"'VAULT_ADDR=http://127.0.0.1:8200 "
+        f"VAULT_TOKEN=$(cat /vault/keys/root.token) "
+        f"vault kv put -format=json secret/{clean_path} -'"
     )
-    if resp.status_code not in (200, 204):
-        raise RuntimeError(f"Failed writing {secret_path}: {resp.status_code} {resp.text}")
+    res = subprocess.run(cmd, input=payload, capture_output=True, text=True, shell=True)
+    # Fallback using JSON payload via HTTP inside vault container if CLI `-` differs
+    if res.returncode != 0:
+        http_cmd = (
+            f"docker exec -i {container} sh -c "
+            f"'curl -sf -X POST -H \"X-Vault-Token: $(cat /vault/keys/root.token)\" "
+            f"-H \"Content-Type: application/json\" -d @- "
+            f"http://127.0.0.1:8200/v1/secret/data/{clean_path}'"
+        )
+        res = subprocess.run(http_cmd, input=payload, capture_output=True, text=True, shell=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed writing {secret_path}: {res.stderr or res.stdout}")
 
 
 def main():
@@ -59,15 +59,12 @@ def main():
     parser.add_argument("--nvidia-key", default=os.environ.get("NVIDIA_API_KEY", ""), help="NVIDIA NIM API key")
     parser.add_argument("--groq-key", default=os.environ.get("GROQ_API_KEY", ""), help="GroqCloud API key")
     parser.add_argument("--container", default="vault", help="Vault container name")
-    parser.add_argument("--vault-addr", default="http://127.0.0.1:8200", help="Vault HTTP URL")
-    parser.add_argument("--token", default=None, help="Vault token (optional)")
     args = parser.parse_args()
 
     vals = parse_env_file(Path(args.env_file))
-    token = args.token or get_root_token(args.container)
 
     if vals.get("DB_USER") or vals.get("DB_PASSWORD"):
-        vault_put(args.vault_addr, token, "secret/jinvexa/mongodb", {
+        vault_put_exec(args.container, "secret/jinvexa/mongodb", {
             "DB_USER": vals.get("DB_USER", ""),
             "DB_PASSWORD": vals.get("DB_PASSWORD", ""),
             "DB_CLUSTER": vals.get("DB_CLUSTER", ""),
@@ -75,7 +72,7 @@ def main():
         })
         print("Seeded secret/jinvexa/mongodb into Vault.")
 
-    vault_put(args.vault_addr, token, "secret/jinvexa/llm", {
+    vault_put_exec(args.container, "secret/jinvexa/llm", {
         "PRIMARY_PROVIDER": "nvidia",
         "NVIDIA_BASE_URL": vals.get("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
         "NVIDIA_API_KEY": args.nvidia_key or vals.get("NVIDIA_API_KEY", ""),

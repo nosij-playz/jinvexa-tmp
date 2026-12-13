@@ -1,12 +1,18 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-Write-Host "Starting Jinvexa containers (vault, files, connectors, agents, app)..."
+if (-not (Test-Path ".\Jinvexa\Dockerfile")) {
+    Write-Host "Cloning Jinvexa Web UI repository into .\Jinvexa..."
+    git clone https://github.com/ECHELONTECH-ORGANISATION/Jinvexa.git .\Jinvexa
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+Write-Host "Starting Jinvexa containers (vault, files, connectors, agents, app, jinvexa)..."
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`nWaiting for all containers to become healthy..."
-foreach ($svc in @("vault", "files", "connectors", "agents", "app")) {
+foreach ($svc in @("vault", "files", "connectors", "agents", "app", "jinvexa")) {
     $cid = (docker compose ps -q $svc).Trim()
     if (-not $cid) {
         Write-Error "Container for service '$svc' did not start."
@@ -29,5 +35,7 @@ foreach ($svc in @("vault", "files", "connectors", "agents", "app")) {
 
 Write-Host ""
 docker compose ps
-Write-Host "`nTo launch the interactive Jinvexa CLI:"
+Write-Host "`nOpen Jinvexa Web UI (Single Port):"
+Write-Host "  http://localhost:3000"
+Write-Host "`nTo launch the optional interactive CLI:"
 Write-Host "  docker compose exec -it app python App/jinvexa/app.py"

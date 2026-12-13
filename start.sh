@@ -4,12 +4,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "Starting Jinvexa containers (vault, files, connectors, agents, app)..."
+if [ ! -f "./Jinvexa/Dockerfile" ]; then
+  echo "Cloning Jinvexa Web UI repository into ./Jinvexa..."
+  git clone https://github.com/ECHELONTECH-ORGANISATION/Jinvexa.git ./Jinvexa
+fi
+
+echo "Starting Jinvexa containers (vault, files, connectors, agents, app, jinvexa)..."
 docker compose up -d --build
 
 echo ""
 echo "Waiting for all containers to become healthy..."
-for svc in vault files connectors agents app; do
+for svc in vault files connectors agents app jinvexa; do
   cid=$(docker compose ps -q "$svc")
   if [ -z "$cid" ]; then
     echo "ERROR: Container for service '$svc' did not start."
@@ -31,5 +36,8 @@ done
 echo ""
 docker compose ps
 echo ""
-echo "To launch the interactive Jinvexa CLI:"
+echo "Open Jinvexa Web UI (Single Port):"
+echo "  http://localhost:3000"
+echo ""
+echo "To launch the optional interactive CLI:"
 echo "  docker compose exec -it app python App/jinvexa/app.py"

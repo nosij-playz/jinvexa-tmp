@@ -6,8 +6,8 @@ services:
     container_name: vault
     cap_add:
       - IPC_LOCK
-    ports:
-      - "8200:8200"
+    expose:
+      - "8200"
     volumes:
       - vault_data:/vault/file
       - vault_keys:/vault/keys
@@ -32,8 +32,8 @@ services:
     container_name: FILES
     volumes:
       - files_data:/data
-    ports:
-      - "8003:8003"
+    expose:
+      - "8003"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')"]
       interval: 10s
@@ -55,8 +55,8 @@ services:
       VAULT_SECRET_ID_FILE: /vault/auth/secret_id
     volumes:
       - vault_auth_connectors:/vault/auth:ro
-    ports:
-      - "8002:8002"
+    expose:
+      - "8002"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -85,8 +85,8 @@ services:
       VAULT_SECRET_ID_FILE: /vault/auth/secret_id
     volumes:
       - vault_auth_agents:/vault/auth:ro
-    ports:
-      - "8001:8001"
+    expose:
+      - "8001"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -119,8 +119,8 @@ services:
       VAULT_SECRET_ID_FILE: /vault/auth/secret_id
     volumes:
       - vault_auth_app:/vault/auth:ro
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     depends_on:
       vault:
         condition: service_healthy
@@ -136,6 +136,26 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  jinvexa:
+    build:
+      context: ./Jinvexa
+      dockerfile: Dockerfile
+    container_name: jinvexa
+    ports:
+      - "3000:80"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ui-health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
     networks:
       - jinvexa-net
     restart: unless-stopped
