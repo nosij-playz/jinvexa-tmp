@@ -3,55 +3,60 @@
 Full containerized **Jinvexa** product stack built on the Echelon `PLATFORM-img` container architecture.
 
 > **Visibility:** Private Organization Repository (`ECHELONTECH-ORGANISATION/PLATFORM-img`)  
-> **LLM Providers:** **NVIDIA NIM** (primary free OpenAI-compatible endpoint) + **GroqCloud** (automatic backup failover), configured via HashiCorp Vault (`secret/jinvexa/llm`) and `Agents/jinvexa/config.yaml`.
+> **Database:** Local **PostgreSQL 17 (`db` container)** with credentials loaded from Vault (`secret/jinvexa/postgres`)  
+> **LLM Providers:** **NVIDIA NIM** (primary) + **GroqCloud** (automatic backup failover), configured via HashiCorp Vault (`secret/jinvexa/llm`) and `Agents/jinvexa/config.yaml`  
+> **Web UI:** Single exposed port **`http://localhost:3000`** (`jinvexa` container, source repo [`ECHELONTECH-ORGANISATION/Jinvexa`](https://github.com/ECHELONTECH-ORGANISATION/Jinvexa), cloned locally at `Jinvexa/` and gitignored here)
 
 ---
 
 ## 1. Container Fleet (`docker-compose.yml`)
 
-| Container | Hostname / Port | Folder | Responsibility | Storage & Auth |
+| Container | Hostname / Port | Exposure | Folder | Responsibility |
 |---|---|---|---|---|
-| **`vault`** | `vault:8200` | `vault/` | HashiCorp Vault server (auto-init/unseal, KV v2 `secret/`, per-service AppRole policies) | `vault_data`, `vault_keys`, `vault_auth_*` volumes |
-| **`FILES`** | `files:8003` | `Files/` | Generic multi-product file & SQLite persistence (`/files/jinvexa/{category}/...`, `/sqlite/jinvexa/...`) | `files_data:/data` persistent Docker volume |
-| **`connectors`** | `connectors:8002` | `Connectors/` | External data/media connectors, Vision/OCR fallback, TTS, auth & MongoDB persistence (`/jinvexa/*`) | Reads `jinvexa/mongodb`, `jinvexa/llm`, `jinvexa/storage` from `vault`; persists files in `FILES` |
-| **`agents`** | `agents:8001` | `Agents/` | Unified multi-product AI agent server (`Agents/agents.py`), YAML model catalog (`Agents/jinvexa/config.yaml`), Markdown instructions (`Agents/jinvexa/instructions/*.md`), `MultiProviderLLMClient` | Reads `jinvexa/llm` from `vault`; delegates data/storage to `connectors` |
-| **`app`** | `app:8000` | `App/` | Application gateway (`/health`) and interactive CLI (`App/jinvexa/app.py`) | AppRole auth to `vault`; talks only to `agents` and `connectors` |
-
-> **Web UI:** Maintained completely outside this repository in a separate web UI repository, integrating over HTTP/REST with `app` / `agents` / `connectors` / `FILES`.
-
----
-
-## 2. LLM Provider & Vault Configuration
-
-- **Zero `.env` files** inside runtime containers (`FILES`, `connectors`, `agents`, `app`).
-- **Primary Provider:** NVIDIA NIM (`https://integrate.api.nvidia.com/v1`), default chat model `nvidia/nemotron-3.5-lightning-30b-a3b`, default vision model `nvidia/nemotron-3.5-super-vl-120b-a12b`.
-- **Backup Provider (Automatic Failover):** GroqCloud (`https://api.groq.com/openai/v1`), default backup model `openai/gpt-oss-20b`.
-- **Vault Secret Path:** `secret/jinvexa/llm`
-  - `PRIMARY_PROVIDER`, `NVIDIA_BASE_URL`, `NVIDIA_API_KEY`
-  - `BACKUP_PROVIDER`, `GROQ_BASE_URL`, `GROQ_API_KEY`
-  - `MODEL`, `BACKUP_MODEL`, `VISION_MODEL`
+| **`vault`** | `vault:8200` | Internal | `vault/` | HashiCorp Vault 1.17 (KV v2 `secret/`, AppRole auth, `JWT_SECRET`, `CORS_ORIGINS`, LLM & DB secrets). See [vault/VAULT_SETUP.md](vault/VAULT_SETUP.md). |
+| **`db`** | `db:5432` | Internal | `Db/` | PostgreSQL 17 relational & JSONB database (`users`, `sessions`, `profiles`, `lessons`, `manifests`, `audio_metadata`, `course_metadata`, `assignments`, `results`, `progress`). Volume: `db_data`. |
+| **`FILES`** | `files:8003` | Internal | `Files/` | Runtime file & mentoring SQLite store (`/data/jinvexa/{lessons,audio,manifests,uploads,assignments,mentoring}`). Volume: `files_data`. |
+| **`connectors`** | `connectors:8002` | Internal | `Connectors/` | Postgres adapter (`AuthManager`, `MemoryHandler`), extractors (PDF/DOCX/Web/YouTube/Vision OCR), Edge-TTS. |
+| **`agents`** | `agents:8001` | Internal | `Agents/` | Unified AI agent server (`Agents/agents.py`), YAML model catalog (`config.yaml`), Markdown instructions (`instructions/*.md`), `MultiProviderLLMClient`. |
+| **`app`** | `app:8000` | Internal | `App/` | FastAPI Backend-for-Frontend (`/api/v1/jinvexa/*`, Vault-backed HS256 JWT auth, `.mp3` audio proxy from `FILES`) + optional CLI (`App/jinvexa/app.py`). |
+| **`jinvexa`** | `localhost:3000` | **Host `3000:80`** | `Jinvexa/` *(separate repo)* | Nginx + React 19 SPA serving the Web UI and proxying `/api/*` → `http://app:8000` over a single browser port. |
 
 ---
 
-## 3. Quick Start
+## 2. Targeted Container Lifecycle (Zero Unnecessary Recreates)
 
-```bash
-# Linux / macOS
-./start.sh
-./stop.sh
-```
+| Scenario | Windows PowerShell | Linux / macOS | Behavior |
+|---|---|---|---|
+| **Daily startup** | `.\start.ps1` | `./start.sh` | `docker compose up -d` (no rebuild, leaves running containers untouched) |
+| **Start specific service(s)** | `.\start.ps1 up <svc...>` | `./start.sh up <svc...>` | Starts only the named container(s) |
+| **Code / dependency change** | `.\start.ps1 build <svc...>` | `./start.sh build <svc...>` | `up -d --build --no-deps <svc...>` (rebuilds **only** that service) |
+| **Updated Vault secrets** | `.\start.ps1 restart <svc...>` | `./start.sh restart <svc...>` | `docker compose restart <svc...>` (zero rebuild/recreate) |
+| **Changed `docker-compose.yml`** | `.\start.ps1 recreate <svc...>` | `./start.sh recreate <svc...>` | `up -d --force-recreate --no-deps <svc...>` |
+| **Status / Logs** | `.\start.ps1 status` / `.\start.ps1 logs <svc>` | `./start.sh status` / `./start.sh logs <svc>` | Shows health/ports or tails one service |
+| **Stop one or all** | `.\stop.ps1 [svc...]` | `./stop.sh [svc...]` | `docker compose stop` (preserves containers & volumes for fast resume) |
+| **Remove containers** | `.\stop.ps1 down` | `./stop.sh down` | `docker compose down` (preserves persistent data volumes) |
+
+### Common Examples
 
 ```powershell
-# Windows
-.\start.ps1
-.\stop.ps1
-```
+# Update only the Web UI after React changes
+.\start.ps1 build jinvexa
 
-Interactive CLI:
+# Update only Agents after editing instructions or agent code
+.\start.ps1 build agents
 
-```bash
+# Apply updated NVIDIA / Groq / Postgres Vault secrets without rebuilding
+.\start.ps1 restart connectors agents app
+
+# Launch optional interactive CLI
 docker compose exec -it app python App/jinvexa/app.py
 ```
+
+---
+
+## 3. Vault Variables Setup
+
+Zero `.env` files are used inside runtime containers. See [vault/VAULT_SETUP.md](vault/VAULT_SETUP.md) for all secret paths (`secret/jinvexa/llm`, `secret/jinvexa/postgres`, `secret/jinvexa/storage`, `secret/jinvexa/services`) and setup commands.
 
 ---
 
@@ -59,7 +64,7 @@ docker compose exec -it app python App/jinvexa/app.py
 
 | Branch | Purpose |
 |---|---|
-| **`main`** | Clean platform template (no product folders) — clone to build a new application |
+| **`main`** | Clean product-free platform template (`vault`, `Db`, `Files`, `Connectors`, `Agents`, `App`) |
 | **`Ai-prod`** | Production branch |
 | **`Ai-stage`** | Testing / staging branch |
-| **`jinvexa`** | Jinvexa product implementation (`Agents/`, `App/`, `Connectors/`, `Files/`, `vault/`) |
+| **`jinvexa`** | Jinvexa product implementation |

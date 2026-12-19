@@ -69,10 +69,11 @@ python vault/seed_from_env.py --nvidia-key "nvapi-YOUR_KEY" --groq-key "gsk_YOUR
 ```env
 NVIDIA_API_KEY=nvapi-YOUR_KEY
 GROQ_API_KEY=gsk_YOUR_KEY
-DB_USER=your_atlas_user
-DB_PASSWORD=your_atlas_password
-DB_CLUSTER=cluster0.xxxxx.mongodb.net
-DB_APP_NAME=Jinvexa
+DB_HOST=db
+DB_PORT=5432
+DB_NAME=jinvexa
+DB_USER=jinvexa
+DB_PASSWORD=your_postgres_password
 ```
 ```powershell
 python vault/seed_from_env.py --env-file .env
@@ -95,15 +96,16 @@ docker exec vault sh -c '
     GROQ_API_KEY="gsk_YOUR_KEY"
 '
 
-# Update MongoDB Atlas credentials
+# Update Postgres credentials (restart db/connectors afterward)
 docker exec vault sh -c '
   VAULT_ADDR=http://127.0.0.1:8200 \
   VAULT_TOKEN=$(cat /vault/keys/root.token) \
-  vault kv put secret/jinvexa/mongodb \
-    DB_USER="your_atlas_user" \
-    DB_PASSWORD="your_atlas_password" \
-    DB_CLUSTER="cluster0.xxxxx.mongodb.net" \
-    DB_APP_NAME="Jinvexa"
+  vault kv put secret/jinvexa/postgres \
+    DB_HOST="db" \
+    DB_PORT="5432" \
+    DB_NAME="jinvexa" \
+    DB_USER="jinvexa" \
+    DB_PASSWORD="your_postgres_password"
 '
 ```
 
@@ -111,7 +113,7 @@ docker exec vault sh -c '
 ```powershell
 docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv patch secret/jinvexa/llm NVIDIA_API_KEY="nvapi-YOUR_KEY" GROQ_API_KEY="gsk_YOUR_KEY"'
 
-docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv put secret/jinvexa/mongodb DB_USER="your_atlas_user" DB_PASSWORD="your_atlas_password" DB_CLUSTER="cluster0.xxxxx.mongodb.net" DB_APP_NAME="Jinvexa"'
+docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv put secret/jinvexa/postgres DB_HOST="db" DB_PORT="5432" DB_NAME="jinvexa" DB_USER="jinvexa" DB_PASSWORD="your_postgres_password"'
 ```
 
 ---
@@ -121,14 +123,17 @@ docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vau
 ### Read Back Stored Secrets (Admin Verification)
 ```bash
 docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv get secret/jinvexa/llm'
-docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv get secret/jinvexa/mongodb'
+docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv get secret/jinvexa/postgres'
 docker exec vault sh -c 'VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=$(cat /vault/keys/root.token) vault kv get secret/jinvexa/services'
 ```
 
 ### Apply Updated Credentials Immediately
-Runtime services cache Vault reads briefly (up to `30s`) and initialize DB/clients at startup. After updating MongoDB or API keys, restart the backend containers:
+Runtime services cache Vault reads briefly (up to `30s`) and initialize DB/clients at startup. After updating Postgres or API keys, restart **only** the affected containers (no rebuild or recreate needed):
+```powershell
+.\start.ps1 restart connectors agents app
+```
 ```bash
-docker compose restart connectors agents app
+./start.sh restart connectors agents app
 ```
 
 ### Verify via Web UI / BFF Endpoint (Zero Secrets Exposed)
