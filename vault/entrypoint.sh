@@ -56,8 +56,14 @@ if ! vault auth list -format=json | jq -e '."approle/"' >/dev/null 2>&1; then
 fi
 
 # Policies
+vault policy write jinvexa-db - <<'EOF'
+path "secret/data/jinvexa/postgres" {
+  capabilities = ["read"]
+}
+EOF
+
 vault policy write jinvexa-files - <<'EOF'
-path "secret/data/jinvexa/mongodb" {
+path "secret/data/jinvexa/postgres" {
   capabilities = ["read"]
 }
 path "secret/data/jinvexa/storage" {
@@ -69,7 +75,7 @@ path "secret/data/jinvexa/services" {
 EOF
 
 vault policy write jinvexa-connectors - <<'EOF'
-path "secret/data/jinvexa/mongodb" {
+path "secret/data/jinvexa/postgres" {
   capabilities = ["read"]
 }
 path "secret/data/jinvexa/storage" {
@@ -121,6 +127,7 @@ provision_approle() {
   chmod 644 "$AUTH_OUT_DIR/$svc/role_id" "$AUTH_OUT_DIR/$svc/secret_id"
 }
 
+provision_approle "db" "jinvexa-db"
 provision_approle "files" "jinvexa-files"
 provision_approle "connectors" "jinvexa-connectors"
 provision_approle "agents" "jinvexa-agents"
@@ -143,9 +150,14 @@ fi
 if ! vault kv get secret/jinvexa/storage >/dev/null 2>&1; then
   vault kv put secret/jinvexa/storage \
     STORAGE_DIR="/data/memory_storage" \
-    STORAGE_TYPE="mongodb" \
+    STORAGE_TYPE="postgres" \
     LEARN_FILES_DIR="/data/learn_files" \
     PROFILES_DIR="/data/profiles" >/dev/null
+else
+  CUR_STORAGE="$(vault kv get -field=STORAGE_TYPE secret/jinvexa/storage 2>/dev/null || true)"
+  if [ "$CUR_STORAGE" = "mongodb" ] || [ -z "$CUR_STORAGE" ]; then
+    vault kv patch secret/jinvexa/storage STORAGE_TYPE="postgres" >/dev/null
+  fi
 fi
 
 if ! vault kv get secret/jinvexa/services >/dev/null 2>&1; then
@@ -162,12 +174,13 @@ elif ! vault kv get -field=JWT_SECRET secret/jinvexa/services >/dev/null 2>&1; t
     JWT_SECRET="$(cat /proc/sys/kernel/random/uuid)-$(cat /proc/sys/kernel/random/uuid)" >/dev/null
 fi
 
-if ! vault kv get secret/jinvexa/mongodb >/dev/null 2>&1; then
-  vault kv put secret/jinvexa/mongodb \
-    DB_USER="" \
-    DB_PASSWORD="" \
-    DB_CLUSTER="" \
-    DB_APP_NAME="Jinvexa" >/dev/null
+if ! vault kv get secret/jinvexa/postgres >/dev/null 2>&1; then
+  vault kv put secret/jinvexa/postgres \
+    DB_HOST="db" \
+    DB_PORT="5432" \
+    DB_NAME="jinvexa" \
+    DB_USER="jinvexa" \
+    DB_PASSWORD="$(cat /proc/sys/kernel/random/uuid | tr -d '-')" >/dev/null
 fi
 
 echo "Vault is unsealed, AppRoles provisioned, and secrets ready."

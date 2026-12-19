@@ -9,12 +9,12 @@ if [ ! -f "./Jinvexa/Dockerfile" ]; then
   git clone https://github.com/ECHELONTECH-ORGANISATION/Jinvexa.git ./Jinvexa
 fi
 
-echo "Starting Jinvexa containers (vault, files, connectors, agents, app, jinvexa)..."
+echo "Starting Jinvexa containers (vault, db, files, connectors, agents, app, jinvexa)..."
 docker compose up -d --build
 
 echo ""
 echo "Waiting for all containers to become healthy..."
-for svc in vault files connectors agents app jinvexa; do
+for svc in vault db files connectors agents app jinvexa; do
   cid=$(docker compose ps -q "$svc")
   if [ -z "$cid" ]; then
     echo "ERROR: Container for service '$svc' did not start."

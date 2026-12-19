@@ -20,20 +20,21 @@ Jinvexa uses **HashiCorp Vault 1.17** (`vault` container) for **100% of secrets 
 | `BACKUP_MODEL` | `openai/gpt-oss-20b` | Backup chat model used on primary error / HTTP 429 |
 | `VISION_MODEL` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Vision / OCR model used for image extraction |
 
-### B. MongoDB Atlas — `secret/jinvexa/mongodb`
+### B. PostgreSQL (`db` Container) — `secret/jinvexa/postgres`
 
-| Variable | Default / Example | Description |
+| Variable | Default / Auto-Seeded | Description |
 |---|---|---|
-| `DB_USER` | `your_atlas_username` **(Required)** | MongoDB Atlas database user |
-| `DB_PASSWORD` | `your_atlas_password` **(Required)** | MongoDB Atlas database password |
-| `DB_CLUSTER` | `cluster0.xxxxx.mongodb.net` **(Required)** | MongoDB Atlas cluster hostname |
-| `DB_APP_NAME` | `Jinvexa` | MongoDB application name |
+| `DB_HOST` | `db` | Internal DNS hostname for the Postgres `db` container |
+| `DB_PORT` | `5432` | PostgreSQL port inside `jinvexa-net` |
+| `DB_NAME` | `jinvexa` | PostgreSQL database name |
+| `DB_USER` | `jinvexa` | PostgreSQL user |
+| `DB_PASSWORD` | Auto-generated UUID on first boot | PostgreSQL password loaded by both `db` and `connectors` from Vault |
 
 ### C. Storage Settings — `secret/jinvexa/storage`
 
 | Variable | Default | Description |
 |---|---|---|
-| `STORAGE_TYPE` | `mongodb` | Session/profile metadata store (`mongodb` or `json`) |
+| `STORAGE_TYPE` | `postgres` | Primary DB store (`postgres` or `json` fallback in `FILES`) |
 | `STORAGE_DIR` | `/data/memory_storage` | Storage subpath inside `FILES` container |
 | `LEARN_FILES_DIR` | `/data/learn_files` | Learning artifact subpath inside `FILES` container |
 | `PROFILES_DIR` | `/data/profiles` | Profile subpath inside `FILES` container |
@@ -144,8 +145,9 @@ Each container authenticates automatically using its own read-only `/vault/auth`
 
 | Container | Vault Policy | Permitted Secret Paths |
 |---|---|---|
-| `FILES` | `jinvexa-files` | Read `mongodb`, `storage`, `services` |
-| `connectors` | `jinvexa-connectors` | Read `mongodb`, `storage`, `llm`, `services` |
+| `db` | `jinvexa-db` | Read `postgres` |
+| `FILES` | `jinvexa-files` | Read `postgres`, `storage`, `services` |
+| `connectors` | `jinvexa-connectors` | Read `postgres`, `storage`, `llm`, `services` |
 | `agents` | `jinvexa-agents` | Read/Create/Update `llm`; Read `storage`, `services` |
 | `app` | `jinvexa-app` | Read/Create/Update `llm`; Read `storage`, `services` |
 | `jinvexa` (UI) | *None* | Pure Nginx + React SPA; **zero Vault access and zero secrets** |

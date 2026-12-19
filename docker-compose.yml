@@ -11,12 +11,40 @@ services:
     volumes:
       - vault_data:/vault/file
       - vault_keys:/vault/keys
+      - vault_auth_postgres:/vault/auth-out/db
       - vault_auth_db:/vault/auth-out/files
       - vault_auth_connectors:/vault/auth-out/connectors
       - vault_auth_agents:/vault/auth-out/agents
       - vault_auth_app:/vault/auth-out/app
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null && test -s /vault/auth-out/app/secret_id"]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null && test -s /vault/auth-out/app/secret_id && test -s /vault/auth-out/db/secret_id"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  db:
+    build:
+      context: .
+      dockerfile: Db/Dockerfile
+    container_name: db
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_ROLE_ID_FILE: /vault/auth/role_id
+      VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - vault_auth_postgres:/vault/auth:ro
+    expose:
+      - "5432"
+    depends_on:
+      vault:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jinvexa -d jinvexa"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -62,6 +90,8 @@ services:
     depends_on:
       vault:
         condition: service_healthy
+      db:
+        condition: service_healthy
       files:
         condition: service_healthy
     healthcheck:
@@ -91,6 +121,8 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on:
       vault:
+        condition: service_healthy
+      db:
         condition: service_healthy
       files:
         condition: service_healthy
@@ -123,6 +155,8 @@ services:
       - "8000"
     depends_on:
       vault:
+        condition: service_healthy
+      db:
         condition: service_healthy
       files:
         condition: service_healthy
@@ -163,11 +197,13 @@ services:
 volumes:
   vault_data:
   vault_keys:
+  vault_auth_postgres:
   vault_auth_db:
   vault_auth_connectors:
   vault_auth_agents:
   vault_auth_app:
   files_data:
+  db_data:
 
 networks:
   jinvexa-net:

@@ -13,7 +13,7 @@ from Connectors.vault_client import vault_client
 from Connectors.jinvexa.AuthManager import AuthManager
 from Connectors.jinvexa.DataExtractor import DataExtract
 from Connectors.jinvexa.MemoryHandler import MemoryHandler
-from Connectors.jinvexa.db_config import mongodb
+from Connectors.jinvexa.db_config import postgres_db
 from Connectors.jinvexa.files_client import FilesContainerClient
 from Connectors.jinvexa.models.SessionMemory import SessionMemory
 from Connectors.jinvexa.models.UserProfile import UserProfile
@@ -21,7 +21,7 @@ from Connectors.jinvexa.llm_client import get_llm_settings
 from Connectors.jinvexa.tts import TextToSpeech
 
 storage_cfg = vault_client.get_secret("jinvexa/storage")
-STORAGE_TYPE = storage_cfg.get("STORAGE_TYPE", "mongodb")
+STORAGE_TYPE = storage_cfg.get("STORAGE_TYPE", "postgres")
 
 files_client = FilesContainerClient(product="jinvexa")
 auth_manager = AuthManager()
@@ -135,8 +135,9 @@ def health():
     return {
         "status": "ok",
         "product": "jinvexa",
+        "database": "postgres",
         "storage_type": memory_handler.storage_type,
-        "mongodb_connected": mongodb.is_connected(),
+        "postgres_connected": postgres_db.is_connected(),
         "primary_provider": llm["primary_provider"],
         "vision_model": llm["vision_model"],
     }

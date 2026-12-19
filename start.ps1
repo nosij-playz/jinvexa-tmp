@@ -7,12 +7,12 @@ if (-not (Test-Path ".\Jinvexa\Dockerfile")) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-Write-Host "Starting Jinvexa containers (vault, files, connectors, agents, app, jinvexa)..."
+Write-Host "Starting Jinvexa containers (vault, db, files, connectors, agents, app, jinvexa)..."
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "`nWaiting for all containers to become healthy..."
-foreach ($svc in @("vault", "files", "connectors", "agents", "app", "jinvexa")) {
+foreach ($svc in @("vault", "db", "files", "connectors", "agents", "app", "jinvexa")) {
     $cid = (docker compose ps -q $svc).Trim()
     if (-not $cid) {
         Write-Error "Container for service '$svc' did not start."

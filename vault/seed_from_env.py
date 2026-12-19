@@ -64,13 +64,14 @@ def main():
     vals = parse_env_file(Path(args.env_file))
 
     if vals.get("DB_USER") or vals.get("DB_PASSWORD"):
-        vault_put_exec(args.container, "secret/jinvexa/mongodb", {
-            "DB_USER": vals.get("DB_USER", ""),
+        vault_put_exec(args.container, "secret/jinvexa/postgres", {
+            "DB_HOST": vals.get("DB_HOST", "db"),
+            "DB_PORT": vals.get("DB_PORT", "5432"),
+            "DB_NAME": vals.get("DB_NAME", "jinvexa"),
+            "DB_USER": vals.get("DB_USER", "jinvexa"),
             "DB_PASSWORD": vals.get("DB_PASSWORD", ""),
-            "DB_CLUSTER": vals.get("DB_CLUSTER", ""),
-            "DB_APP_NAME": vals.get("DB_APP_NAME", "Jinvexa"),
         })
-        print("Seeded secret/jinvexa/mongodb into Vault.")
+        print("Seeded secret/jinvexa/postgres into Vault.")
 
     vault_put_exec(args.container, "secret/jinvexa/llm", {
         "PRIMARY_PROVIDER": "nvidia",

@@ -16,6 +16,8 @@ RUN pip install --no-cache-dir --default-timeout=60 --retries=5 playwright \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
+RUN pip install --no-cache-dir --default-timeout=60 --retries=5 psycopg2-binary
+
 COPY Connectors /app/Connectors
 
 ENV PYTHONPATH=/app

@@ -32,7 +32,7 @@ class JinvexaApp:
 
         storage_cfg = vault_client.get_secret("jinvexa/storage")
         llm_cfg = vault_client.get_secret("jinvexa/llm")
-        self.storage_type = storage_cfg.get("STORAGE_TYPE", "mongodb")
+        self.storage_type = storage_cfg.get("STORAGE_TYPE", "postgres")
         self.model = llm_cfg.get("MODEL") or "nvidia/nemotron-3.5-lightning-30b-a3b"
 
         self.auth = AuthClient(product="jinvexa")
