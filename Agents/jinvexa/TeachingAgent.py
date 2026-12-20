@@ -97,14 +97,26 @@ class TeachingAgent(BaseAgent):
         self,
         session_id: str,
         max_phases: int = 5,
-        max_lessons: int = 8,
+        max_lessons: int = 0,
+        target_weeks: int = 4,
     ) -> Dict[str, Any]:
         """
-        Generate a complete course with bounded concurrency.
-        LLM decides format for each topic.
+        Generate a complete, balanced course (text / audio / video) scaled to target_weeks.
+        - Male voice (Andrew): deep, advanced, architectural, optimization, security, concurrency topics.
+        - Female voice (Ava): simple, basic, introductory, overview, and medium topics.
         """
+        weeks = max(1, min(16, int(target_weeks or 4)))
+        if max_lessons <= 0:
+            if weeks <= 2:
+                max_lessons = 6
+            elif weeks <= 4:
+                max_lessons = 8
+            elif weeks <= 8:
+                max_lessons = 12
+            else:
+                max_lessons = 16
         # Get session data
-        self.log_reasoning("Starting course generation...", f"Loading session: {session_id[:20]}...", "thinking")
+        self.log_reasoning("Starting course generation...", f"Loading session: {session_id[:20]}... ({weeks}w plan, up to {max_lessons} lessons)", "thinking")
         session_data = self._get_session_data(session_id)
         if not session_data:
             return {"error": f"Session {session_id} not found or has no learning plan"}
@@ -171,6 +183,67 @@ class TeachingAgent(BaseAgent):
                     "session_id": session_id
                 })
         
+        # Build an intelligent, balanced format mix (video ~25%, audio ~35%, text ~40%)
+        # and assign Andrew (male) for deep/advanced topics, Ava (female) for basic/medium.
+        total_tasks = len(lesson_tasks)
+        target_video = max(1, round(total_tasks * 0.25)) if self.video_generator and total_tasks >= 2 else 0
+        target_audio = max(1, round(total_tasks * 0.35)) if total_tasks >= 2 else 0
+
+        deep_keywords = (
+            "advanced", "architecture", "system design", "concurrency", "async",
+            "optimization", "performance", "security", "cryptography", "distributed",
+            "scaling", "internals", "deep", "expert", "master", "production",
+            "kernel", "memory", "profiling", "consensus", "replication", "compiler",
+        )
+        visual_keywords = (
+            "architecture", "workflow", "lifecycle", "pipeline", "diagram", "network",
+            "loop", "flow", "visual", "deployment", "cluster", "overview", "introduction",
+            "how it works", "mental model", "design",
+        )
+        text_keywords = (
+            "syntax", "reference", "checklist", "api", "sql", "code", "implementation",
+            "configuration", "commands", "cli", "testing", "exercise", "hands-on",
+            "comparison", "matrix", "best practices", "pitfalls", "debugging",
+        )
+
+        # Assign voice strictly by depth: Andrew (male) = deep/advanced; Ava (female) = simple/medium
+        for idx, t in enumerate(lesson_tasks):
+            blob = f"{t['topic']} {t['phase_title']}".lower()
+            is_deep = any(k in blob for k in deep_keywords) or t["phase_number"] >= 4
+            t["gender"] = "male" if is_deep else "female"
+
+        # Assign formats intelligently to hit the planned balance
+        scored_video = []
+        scored_audio = []
+        for idx, t in enumerate(lesson_tasks):
+            blob = f"{t['topic']} {t['phase_title']}".lower()
+            v_score = sum(2 for k in visual_keywords if k in blob) - sum(1 for k in text_keywords if k in blob)
+            if idx == 0:
+                v_score += 2  # Kick off with an engaging visual chapter
+            scored_video.append((v_score, idx))
+            a_score = (0 if any(k in blob for k in text_keywords) else 2) + (1 if t["output_format"] == "audio" else 0)
+            scored_audio.append((a_score, idx))
+
+        video_idxs = {idx for _, idx in sorted(scored_video, key=lambda x: (-x[0], x[1]))[:target_video]}
+        remaining_for_audio = [x for x in sorted(scored_audio, key=lambda x: (-x[0], x[1])) if x[1] not in video_idxs]
+        audio_idxs = {idx for _, idx in remaining_for_audio[:target_audio]}
+
+        for idx, t in enumerate(lesson_tasks):
+            if idx in video_idxs:
+                t["output_format"] = "video"
+                t["reason"] = "Visual/conceptual chapter delivered as narrated video with captions"
+            elif idx in audio_idxs:
+                t["output_format"] = "audio"
+                t["reason"] = f"Narrated audio lesson ({'Andrew' if t['gender'] == 'male' else 'Ava'}) suited for conceptual focus"
+            else:
+                t["output_format"] = "text"
+                t["reason"] = "Structured reading lesson suited for self-paced study and reference"
+
+        v_cnt = len(video_idxs)
+        a_cnt = len(audio_idxs)
+        t_cnt = total_tasks - v_cnt - a_cnt
+        print(f"\n🚀 Planned {weeks}w course ({total_tasks} lessons): {v_cnt} video, {a_cnt} audio, {t_cnt} text (concurrency=4)")
+
         # Generate lessons with bounded concurrency to respect free-tier LLM & TTS limits
         sem = asyncio.Semaphore(4)
 
@@ -273,8 +346,8 @@ class TeachingAgent(BaseAgent):
             captions_file = None
             video_duration = None
             audio_duration = None
-            video_status = "not_configured"
-            if self.video_generator:
+            video_status = "skipped"
+            if self.video_generator and task["output_format"] == "video":
                 try:
                     video_result = await self.video_generator.render_chapter(
                         session_id=task["session_id"],
@@ -293,6 +366,8 @@ class TeachingAgent(BaseAgent):
                 except Exception as exc:
                     video_status = "failed"
                     print(f"Video generation failed for '{task['topic']}': {exc}")
+            elif not self.video_generator:
+                video_status = "not_configured"
             
             result = {
                 "success": True,
@@ -410,7 +485,7 @@ Lesson:
             return str(audio_filepath)
 
         except Exception as e:
-            print(f"❌ TTS error for '{topic}': {e}")
+            print(f"❌ TTS error for '{topic}': {type(e).__name__}: {e}")
             return None
 
     def _generate_audio_sync(self, session_id: str, topic: str, lesson_text: str, gender: str) -> Optional[str]:
@@ -436,7 +511,7 @@ Lesson:
             return str(audio_filepath)
             
         except Exception as e:
-            print(f"❌ TTS error for '{topic}': {e}")
+            print(f"❌ TTS error for '{topic}': {type(e).__name__}: {e}")
             return None
     
     def _save_text_lesson_sync(self, session_id: str, topic: str, phase_title: str, lesson_text: str) -> str:
@@ -457,9 +532,12 @@ Lesson:
             for lesson in phase.get("lessons", []):
                 lesson_counter += 1
                 
-                # Determine content type
+                # Determine content type (strictly video, audio, or text)
                 output_format = lesson.get("output_format", "text")
-                if output_format == "audio":
+                if output_format == "video" and lesson.get("video_file"):
+                    content_type = "video"
+                    file_path = lesson.get("video_file", "")
+                elif output_format == "audio" and lesson.get("audio_file"):
                     content_type = "audio"
                     file_path = lesson.get("audio_file", "")
                 else:

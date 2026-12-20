@@ -251,8 +251,8 @@ class AgentsClient:
     async def list_teaching_sessions(self) -> List[Dict[str, Any]]:
         return (await self._get("/teaching/sessions")).get("sessions", [])
 
-    async def generate_course(self, session_id: str) -> Dict[str, Any]:
-        return await self._post("/teaching/generate", {"session_id": session_id})
+    async def generate_course(self, session_id: str, target_weeks: int = 4) -> Dict[str, Any]:
+        return await self._post("/teaching/generate", {"session_id": session_id, "target_weeks": target_weeks})
 
     async def get_teaching_status(self, session_id: str) -> Dict[str, Any]:
         return await self._get(f"/teaching/status/{session_id}")

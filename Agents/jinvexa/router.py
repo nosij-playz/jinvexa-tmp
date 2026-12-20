@@ -438,6 +438,7 @@ class ContinueRequest(BaseModel):
 
 class TeachingGenerateRequest(BaseModel):
     session_id: str
+    target_weeks: int = 4
 
 
 class AssignmentGenerateRequest(BaseModel):
@@ -583,7 +584,10 @@ def list_teaching_sessions():
 
 @router.post("/teaching/generate")
 async def generate_course(req: TeachingGenerateRequest):
-    return await teaching_agent.generate_course_from_session(session_id=req.session_id)
+    return await teaching_agent.generate_course_from_session(
+        session_id=req.session_id,
+        target_weeks=req.target_weeks,
+    )
 
 
 @router.get("/teaching/status/{session_id}")

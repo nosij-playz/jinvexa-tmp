@@ -462,12 +462,21 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
     return {"courses": courses}
 
 
+class CourseGenerateBody(BaseModel):
+    target_weeks: int = 4
+
+
 @router.post("/courses/{session_id}/generate")
-async def generate_course(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+async def generate_course(
+    session_id: str,
+    body: Optional[CourseGenerateBody] = None,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     backend = _backend_client()
     agents = _agents_client()
     session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
-    result = await _run_async(agents.generate_course(session_id))
+    weeks = max(1, min(16, int(body.target_weeks if body else 4)))
+    result = await _run_async(agents.generate_course(session_id, target_weeks=weeks))
     # Trigger Airflow DAG 3 (course_quality_check) + DAG 4 (course_image_pipeline)
     meta = session.metadata if isinstance(session.metadata, dict) else {}
     dag_trigger = await _run_sync(

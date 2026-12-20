@@ -199,7 +199,7 @@ class RemoteMemoryHandler:
 
 
 class RemoteDataExtractor:
-    def __init__(self, product: str = "jinvexa", timeout: int = 120):
+    def __init__(self, product: str = "jinvexa", timeout: int = 300):
         self.base_url = get_connectors_base_url(product)
         self.timeout = timeout
 
@@ -216,7 +216,7 @@ class RemoteDataExtractor:
 class RemoteTTSConnector:
     is_remote = True
 
-    def __init__(self, product: str = "jinvexa", timeout: int = 120):
+    def __init__(self, product: str = "jinvexa", timeout: int = 300):
         self.base_url = get_connectors_base_url(product)
         self.timeout = timeout
 
