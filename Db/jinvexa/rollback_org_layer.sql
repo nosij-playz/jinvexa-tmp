@@ -1,0 +1,31 @@
+-- =============================================================================
+-- Jinvexa Organisation / Enterprise Learning Layer — Rollback Script (MIG-002)
+-- =============================================================================
+-- Safe default rollback strategy:
+--   1. Flip feature flag ORG_LAYER_ENABLED=false (kills all /api/v2/org routes
+--      and hides org UI immediately without touching data).
+--   2. Revert container images to the previous tag.
+--   3. Additive tables remain inert; personal v1 users (org_id IS NULL) are
+--      100% unaffected.
+--
+-- Destructive full-schema teardown (ONLY run in staging/test environments
+-- after taking a pg_dump backup):
+--
+-- BEGIN;
+-- DROP TABLE IF EXISTS org_audit_logs CASCADE;
+-- DROP TABLE IF EXISTS org_access_tokens CASCADE;
+-- DROP TABLE IF EXISTS org_risk_signals CASCADE;
+-- DROP TABLE IF EXISTS org_engagement_events CASCADE;
+-- DROP TABLE IF EXISTS org_assignments CASCADE;
+-- DROP TABLE IF EXISTS org_courses CASCADE;
+-- DROP TABLE IF EXISTS org_documents CASCADE;
+-- DROP TABLE IF EXISTS org_invitations CASCADE;
+-- DROP TABLE IF EXISTS org_group_members CASCADE;
+-- DROP TABLE IF EXISTS org_groups CASCADE;
+-- DROP TABLE IF EXISTS org_units CASCADE;
+-- DROP TABLE IF EXISTS org_memberships CASCADE;
+-- DROP TABLE IF EXISTS organisations CASCADE;
+-- COMMIT;
+-- =============================================================================
+
+SELECT 'Rollback guide ready. Set ORG_LAYER_ENABLED=false for zero-data-loss rollback.' AS status;

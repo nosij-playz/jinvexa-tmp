@@ -336,6 +336,23 @@ class OrgStore:
         d.pop("onboarding_token_hash", None)
         return d
 
+    def set_organisation_status(self, org_id: str, status: str) -> Optional[Dict[str, Any]]:
+        self.ensure_tables()
+        allowed = {"active", "suspended", "expired", "invited"}
+        st = (status or "").strip().lower()
+        if st not in allowed:
+            raise ValueError(f"Invalid status '{status}'. Must be one of {sorted(allowed)}.")
+        with postgres_db.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE organisations SET status=%s, updated_at=%s WHERE id=%s",
+                    (st, _now_iso(), org_id),
+                )
+                if cur.rowcount == 0:
+                    return None
+            conn.commit()
+        return self.get_organisation(org_id)
+
     def get_org_by_onboarding_token(self, raw_token: str) -> Optional[Dict[str, Any]]:
         self.ensure_tables()
         tok_hash = _sha256(raw_token)
@@ -438,6 +455,18 @@ class OrgStore:
         now = _now_iso()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
+                # QTA-001: enforce user quota hard-block
+                cur.execute("SELECT quota_users, status FROM organisations WHERE id = %s", (org_id,))
+                org_row = cur.fetchone()
+                if not org_row:
+                    raise ValueError("Organisation not found")
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM org_memberships WHERE org_id = %s AND status != 'removed'",
+                    (org_id,),
+                )
+                cnt = int(cur.fetchone()["cnt"] or 0)
+                if cnt >= int(org_row["quota_users"] or 500):
+                    raise ValueError(f"QUOTA_USERS_EXCEEDED: Organisation user quota reached ({cnt}/{org_row['quota_users']}).")
                 cur.execute(
                     """
                     INSERT INTO org_memberships (
@@ -459,9 +488,19 @@ class OrgStore:
         self.ensure_tables()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT * FROM org_memberships WHERE username = %s AND status = 'active'", (username.strip(),))
+                cur.execute(
+                    """
+                    SELECT m.*, o.status AS org_status
+                    FROM org_memberships m
+                    JOIN organisations o ON o.id = m.org_id
+                    WHERE m.username = %s AND m.status = 'active'
+                    """,
+                    (username.strip(),),
+                )
                 row = cur.fetchone()
         if not row:
+            return None
+        if str(row.get("org_status") or "").lower() in ("suspended", "expired"):
             return None
         d = dict(row)
         if not _verify_password(password, d.get("password_hash") or ""):
@@ -732,6 +771,15 @@ class OrgStore:
         now = _now_iso()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
+                # QTA-002: enforce course quota hard-block
+                cur.execute("SELECT quota_courses FROM organisations WHERE id = %s", (org_id,))
+                org_row = cur.fetchone()
+                if not org_row:
+                    raise ValueError("Organisation not found")
+                cur.execute("SELECT COUNT(*) AS cnt FROM org_courses WHERE org_id = %s", (org_id,))
+                cnt = int(cur.fetchone()["cnt"] or 0)
+                if cnt >= int(org_row["quota_courses"] or 100):
+                    raise ValueError(f"QUOTA_COURSES_EXCEEDED: Organisation course quota reached ({cnt}/{org_row['quota_courses']}).")
                 cur.execute(
                     """
                     INSERT INTO org_courses (

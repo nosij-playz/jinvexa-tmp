@@ -188,6 +188,17 @@ def reissue_onboarding(org_id: str, expires_days: int = 7):
     return res
 
 
+@router.post("/organisations/{org_id}/status")
+def set_org_status(org_id: str, status: str):
+    try:
+        res = org_store.set_organisation_status(org_id, status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not res:
+        raise HTTPException(status_code=404, detail="Organisation not found")
+    return res
+
+
 @router.get("/onboarding/{token}")
 def check_onboarding(token: str):
     o = org_store.get_org_by_onboarding_token(token)
@@ -226,6 +237,11 @@ def list_members(org_id: str, scope_groups: Optional[str] = None):
 def create_member(org_id: str, req: MemberCreateReq):
     try:
         return org_store.create_member(org_id=org_id, **req.model_dump())
+    except ValueError as exc:
+        msg = str(exc)
+        if "QUOTA_USERS_EXCEEDED" in msg:
+            raise HTTPException(status_code=403, detail=msg) from exc
+        raise HTTPException(status_code=400, detail=msg) from exc
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -340,7 +356,13 @@ def get_course(org_id: str, course_id: str):
 
 @router.post("/{org_id}/courses")
 def create_course(org_id: str, req: CourseCreateReq):
-    return org_store.create_org_course(org_id, req.model_dump())
+    try:
+        return org_store.create_org_course(org_id, req.model_dump())
+    except ValueError as exc:
+        msg = str(exc)
+        if "QUOTA_COURSES_EXCEEDED" in msg:
+            raise HTTPException(status_code=403, detail=msg) from exc
+        raise HTTPException(status_code=400, detail=msg) from exc
 
 
 @router.post("/{org_id}/courses/{course_id}/publish")

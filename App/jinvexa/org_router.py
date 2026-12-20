@@ -60,6 +60,19 @@ def _require_org_scope(user: Dict[str, Any], allowed_roles: tuple[str, ...] = ("
     org_id = user.get("org_id")
     if role not in allowed_roles or not org_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organisation admin scope required")
+    # PA-013/015: Block immediately if org is suspended or expired
+    try:
+        org_r = requests.get(f"{CONNECTORS_ORG}/organisations/{org_id}", timeout=5)
+        if org_r.status_code == 200:
+            st = str(org_r.json().get("status") or "").lower()
+            if st == "suspended":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organisation is suspended")
+            if st == "expired":
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organisation plan has expired")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
     return str(org_id)
 
 
@@ -251,6 +264,21 @@ async def platform_reissue_onboarding(org_id: str, expires_days: int = 7, admin:
     def _do():
         res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/organisations/{org_id}/onboarding-link?expires_days={expires_days}", timeout=10))
         _audit(admin, "org_onboarding_link_issued", org_id=org_id, resource_type="organisation", resource_id=org_id)
+        return res
+    return await run_in_threadpool(_do)
+
+
+class OrgStatusReq(BaseModel):
+    status: str = Field(..., pattern="^(active|suspended|expired)$")
+
+
+@router.post("/platform/organisations/{org_id}/status")
+async def platform_set_org_status(org_id: str, req: OrgStatusReq, admin: Dict[str, Any] = Depends(get_admin_user)):
+    """PA-013/014/015: Suspend, reactivate, or mark an organisation expired."""
+    _feature_enabled()
+    def _do():
+        res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/organisations/{org_id}/status?status={req.status}", timeout=10))
+        _audit(admin, f"org_status_{req.status}", org_id=org_id, resource_type="organisation", resource_id=org_id, details={"new_status": req.status})
         return res
     return await run_in_threadpool(_do)
 
