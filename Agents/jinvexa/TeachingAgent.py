@@ -641,15 +641,50 @@ Return a JSON array where each object has:
     # ==================== UTILITY METHODS ====================
     
     def _clean_text_for_tts(self, text: str) -> str:
-        """Clean text for TTS."""
-        text = re.sub(r'#+\s*', '', text)
-        text = re.sub(r'\*\*|\*|__|_', '', text)
-        text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
-        text = re.sub(r'```[^`]*```', '', text, flags=re.DOTALL)
-        text = re.sub(r'`[^`]*`', '', text)
-        text = re.sub(r'\s+', ' ', text)
-        text = re.sub(r'[^\w\s.,!?;:-]', '', text)
-        return text.strip()[:5000]
+        """Convert Markdown lesson text into natural, pause-aware spoken prose for TTS."""
+        if not text:
+            return ""
+        out = text.replace("\r\n", "\n").replace("\r", "\n")
+        out = re.sub(r"```[\s\S]*?```", "\n\n", out)
+        out = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", out)
+        out = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", out)
+        out = re.sub(r"<[^>]+>", " ", out)
+        lines: List[str] = []
+        for raw_line in out.split("\n"):
+            line = raw_line.strip()
+            if not line or re.match(r"^([-*_])\1{2,}\s*$", line):
+                lines.append("")
+                continue
+            if re.match(r"^\|?[\s:|-]*-{2,}[\s:|-]*\|?$", line) and set(line) <= set("|-: "):
+                continue
+            if line.startswith("|") and line.endswith("|") and line.count("|") >= 2:
+                cells = [c.strip() for c in line.strip("|").split("|") if c.strip()]
+                if cells:
+                    row_txt = ", ".join(cells)
+                    lines.append(row_txt if row_txt[-1] in ".!?:" else row_txt + ".")
+                continue
+            h_match = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+            if h_match:
+                head = h_match.group(1).strip()
+                if head and head[-1] not in ".!?:":
+                    head += "."
+                lines.extend(["", head, ""])
+                continue
+            line = re.sub(r"^>+\s*", "", line)
+            lm = re.match(r"^(?:[-*+]|\d+[.)])\s+(.+)$", line)
+            if lm:
+                item = lm.group(1).strip()
+                lines.append(item if item[-1] in ".!?;:" else item + ".")
+                continue
+            lines.append(line)
+        out = "\n".join(lines)
+        out = re.sub(r"`([^`]+)`", r"\1", out)
+        out = re.sub(r"[#*`|~]+", " ", out)
+        out = re.sub(r"(?<!\w)_+|_+(?!\w)", "", out)
+        out = re.sub(r"[ \t]+", " ", out)
+        out = re.sub(r" *\n *", "\n", out)
+        out = re.sub(r"\n{3,}", "\n\n", out)
+        return out.strip()[:5000]
     
     def _create_fallback_lesson(self, topic: str, main_topic: str, level: str) -> str:
         """Create fallback lesson."""
