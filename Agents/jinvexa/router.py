@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+import weakref
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -130,7 +131,8 @@ class MultiProviderLLMClient:
         self.config = config
         self.model = config.get_model()
         self.timeout = timeout
-        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._max_concurrency = max_concurrency
+        self._semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
         rc = config.get_routing_config()
         self.tracker = ModelRateTracker(
             safety_ratio=float(rc.get("safety_ratio", 0.85)),
@@ -236,7 +238,12 @@ class MultiProviderLLMClient:
         }
         if model.startswith("nvidia/"):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
-        async with self._semaphore:
+        loop = asyncio.get_running_loop()
+        sem = self._semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self._max_concurrency)
+            self._semaphores[loop] = sem
+        async with sem:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code == 429:
