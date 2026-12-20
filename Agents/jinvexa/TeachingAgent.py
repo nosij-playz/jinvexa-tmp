@@ -272,6 +272,7 @@ class TeachingAgent(BaseAgent):
             video_file = None
             captions_file = None
             video_duration = None
+            audio_duration = None
             video_status = "not_configured"
             if self.video_generator:
                 try:
@@ -286,6 +287,7 @@ class TeachingAgent(BaseAgent):
                     video_file = video_result.get("video_file")
                     captions_file = video_result.get("captions_file")
                     video_duration = video_result.get("duration_seconds")
+                    audio_duration = video_result.get("audio_duration_seconds")
                     audio_file = video_result.get("audio_file") or audio_file
                     video_status = "ready" if video_file else "failed"
                 except Exception as exc:
@@ -306,6 +308,7 @@ class TeachingAgent(BaseAgent):
                 "video_file": video_file,
                 "captions_file": captions_file,
                 "video_duration_seconds": video_duration,
+                "audio_duration_seconds": audio_duration,
                 "video_status": video_status,
                 "lesson_text": lesson_text[:500] + "..." if len(lesson_text) > 500 else lesson_text
             }
@@ -350,6 +353,8 @@ Create a comprehensive lesson that includes:
 4. **Key Takeaways** - Summary of important points
 5. **Practice Exercise** - Simple exercise to reinforce learning
 6. **Next Steps** - What to learn next
+
+Length requirement: write at least 350 spoken words so the narrated chapter naturally reaches the 2 minute 30 second minimum. Use relevant explanation, examples, and a brief review; do not repeat the same paragraph to meet the length.
 
 Format with markdown headers.
 
@@ -474,6 +479,7 @@ Lesson:
                     "video_file": lesson.get("video_file", ""),
                     "captions_file": lesson.get("captions_file", ""),
                     "video_duration_seconds": lesson.get("video_duration_seconds"),
+                    "audio_duration_seconds": lesson.get("audio_duration_seconds"),
                     "video_status": lesson.get("video_status", "not_configured"),
                     "format_reason": lesson.get("reason", "")
                 })

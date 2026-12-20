@@ -23,7 +23,7 @@ flowchart LR
   L --> M[Authenticated course and classroom player]
 ```
 
-The renderer limits scene count, selects a reusable concept, flow, comparison, chart or network template, and schedules scenes and captions against the real narration duration. FFmpeg renders a 1280×720, 24 fps H.264 video. The existing lesson remains available if video rendering fails.
+The renderer limits scene count, selects a reusable concept, flow, comparison, chart or network template, and schedules scenes and captions against narration. New lesson scripts request at least 350 spoken words for natural narration length. A media duration floor guarantees an audio file of at least 150 seconds and a video of at least 180 seconds: FFmpeg pads short legacy or unusually short audio with trailing silence, then keeps the visual chapter running to three minutes. Captions remain aligned with the spoken portion. The existing lesson remains available if video rendering fails.
 
 ## Phase 2 — Build end to end
 
@@ -32,11 +32,12 @@ The renderer limits scene count, selects a reusable concept, flow, comparison, c
 - MP4 and WebVTT are stored in FILES under `videos` and `captions`. The course manifest records both paths and video status.
 - The learner API exposes videos and captions through authenticated media routes. The classroom and syllabus show video availability; the course card reports its video chapter count.
 - Video failure is isolated per lesson and does not discard the text or audio output.
+- Short narration audio is padded and the updated MP3 replaces the chapter's FILES audio artifact. The MP4 has a 180 second floor; the manifest reports audio and video durations.
 
 ## Phase 3 — Test end to end
 
 1. Validate scene planning with Markdown headings, lists, empty sections and long scripts; ensure scene count stays bounded and no supplied narration is dropped.
-2. Render a short sample with narration; verify MP4 container, H.264 video, AAC audio, duration, caption track and sidecar WebVTT.
+2. Render a short sample with narration; verify MP4 container, H.264 video, AAC audio, the 150 second audio floor, the 180 second video floor, caption track and sidecar WebVTT.
 3. Exercise the Connectors render endpoint with and without existing audio; verify files land in the correct FILES categories and repeat requests produce stable artifact names.
 4. Generate a course through the normal teaching route; verify every manifest chapter has video status and successful chapters have video/caption paths.
 5. Sign in as the owning learner, load curriculum, play a chapter video, select captions, and verify that another learner cannot fetch the protected media.
@@ -44,10 +45,9 @@ The renderer limits scene count, selects a reusable concept, flow, comparison, c
 
 ## Current run status
 
-- **Passed:** `python -m unittest discover -s Connectors/tests -v` (2 tests), including a real FFmpeg render and ffprobe checks for H.264, AAC and embedded `mov_text` captions, plus WebVTT output.
-- **Passed:** Python compilation of the changed backend modules.
-- **Passed:** `npm.cmd run build` and the frontend production image build.
-- **Passed:** Local Docker stack rebuilt and healthy with Pillow and FFmpeg installed.
-- **Passed:** Live POST to `/jinvexa/video/render` using an audio asset in FILES; confirmed MP4 and WebVTT were written to their FILES categories and readable. Test artifacts were removed.
-- **Passed:** Unauthenticated requests to the app video and caption routes returned HTTP 401.
-- **Not yet verified:** Full course generation through the normal teaching route, the no-existing-audio/TTS branch, authenticated learner playback/caption selection, and cross-learner ownership denial. These require a signed-in learner account and a full course-generation run. Do not treat component integration as proof of that full learner journey.
+- **Passed:** `python -m unittest Connectors.tests.test_video_generator -v` (2 tests). A short source audio was padded to at least 150 seconds; ffprobe confirmed at least 150 seconds of AAC and 180 seconds of H.264 in the rendered MP4.
+- **Passed:** Python compilation of the changed renderer, connector route and teaching agent.
+- **Passed:** Rebuilt connector, agent and app images; services became healthy.
+- **Passed:** Live `/jinvexa/video/render` request with 3-second source audio. The endpoint replaced its FILES audio artifact with a 150.05-second narration file, returned a 180-second MP4, and stored both video and captions. Temporary files were removed.
+- **Previously passed:** Frontend production build and unauthenticated app media route checks.
+- **Not yet verified:** Full course generation, no-existing-audio/TTS path, signed-in playback/caption selection and cross-learner ownership denial.

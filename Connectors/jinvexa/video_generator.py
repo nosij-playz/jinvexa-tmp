@@ -22,6 +22,43 @@ from PIL import Image, ImageDraw, ImageFont
 WIDTH = 1280
 HEIGHT = 720
 FPS = 24
+MIN_AUDIO_DURATION_SECONDS = 150.0
+MIN_VIDEO_DURATION_SECONDS = 180.0
+
+
+def probe_audio_duration(audio_path: Path) -> float:
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    duration = float(probe.stdout.strip())
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Narration audio duration could not be determined")
+    return duration
+
+
+def ensure_minimum_audio_duration(audio_bytes: bytes) -> tuple[bytes, float, float]:
+    """Pad narration with trailing silence when needed; return bytes, original and final durations."""
+    if not audio_bytes:
+        raise ValueError("Narration audio is required")
+    with tempfile.TemporaryDirectory(prefix="jinvexa-audio-floor-") as temp:
+        root = Path(temp)
+        source = root / "source-audio"
+        padded = root / "narration.mp3"
+        source.write_bytes(audio_bytes)
+        original_duration = probe_audio_duration(source)
+        if original_duration >= MIN_AUDIO_DURATION_SECONDS:
+            return audio_bytes, original_duration, original_duration
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+             "-af", f"apad=whole_dur={MIN_AUDIO_DURATION_SECONDS}", "-t", str(MIN_AUDIO_DURATION_SECONDS),
+             "-vn", "-codec:a", "libmp3lame", "-b:a", "96k", str(padded)],
+            check=True, capture_output=True, text=True, timeout=120,
+        )
+        final_duration = probe_audio_duration(padded)
+        if final_duration + 0.25 < MIN_AUDIO_DURATION_SECONDS:
+            raise RuntimeError(f"Audio duration floor failed: {final_duration:.2f}s")
+        return padded.read_bytes(), original_duration, final_duration
 
 
 @dataclass(frozen=True)
@@ -231,7 +268,13 @@ def _write_subtitles(text: str, duration: float, srt_path: Path, vtt_path: Path)
     vtt_path.write_text("\n".join(vtt), encoding="utf-8")
 
 
-def render_chapter_video(lesson_text: str, course_title: str, chapter_title: str, audio_bytes: bytes) -> tuple[bytes, bytes, float]:
+def render_chapter_video(
+    lesson_text: str,
+    course_title: str,
+    chapter_title: str,
+    audio_bytes: bytes,
+    narration_duration_seconds: float | None = None,
+) -> tuple[bytes, bytes, float]:
     """Render an H.264 MP4 with AAC narration, embedded captions, and sidecar VTT."""
     if not audio_bytes:
         raise ValueError("Narration audio is required to render a chapter video")
@@ -240,13 +283,9 @@ def render_chapter_video(lesson_text: str, course_title: str, chapter_title: str
         root = Path(temp)
         audio_path = root / "narration.mp3"
         audio_path.write_bytes(audio_bytes)
-        probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
-            check=True, capture_output=True, text=True, timeout=30,
-        )
-        duration = float(probe.stdout.strip())
-        if not math.isfinite(duration) or duration <= 0:
-            raise ValueError("Narration audio duration could not be determined")
+        audio_duration = probe_audio_duration(audio_path)
+        video_duration = max(MIN_VIDEO_DURATION_SECONDS, audio_duration)
+        caption_duration = min(narration_duration_seconds or audio_duration, audio_duration)
 
         total_words = max(1, sum(len(scene.narration.split()) for scene in scenes))
         segment_paths: list[Path] = []
@@ -254,7 +293,7 @@ def render_chapter_video(lesson_text: str, course_title: str, chapter_title: str
             segment = root / f"scene-{index:02d}.mp4"
             poster = root / f"scene-{index:02d}.png"
             _draw_scene(scene, course_title, poster, index, len(scenes))
-            scene_duration = duration * max(1, len(scene.narration.split())) / total_words
+            scene_duration = video_duration * max(1, len(scene.narration.split())) / total_words
             frames = max(24, int(round(scene_duration * FPS)))
             fade_out_start = max(0.0, scene_duration - 0.22)
             vf = (
@@ -276,10 +315,10 @@ def render_chapter_video(lesson_text: str, course_title: str, chapter_title: str
         )
         plain_script = _plain_text(lesson_text)[:5000]
         srt_path, vtt_path, output_path = root / "captions.srt", root / "captions.vtt", root / "chapter.mp4"
-        _write_subtitles(plain_script, duration, srt_path, vtt_path)
+        _write_subtitles(plain_script, caption_duration, srt_path, vtt_path)
         subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent_video), "-i", str(audio_path), "-i", str(srt_path), "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-c:s", "mov_text", "-shortest", "-movflags", "+faststart", str(output_path)],
-            check=True, capture_output=True, text=True, timeout=max(180, int(duration * 12)),
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent_video), "-i", str(audio_path), "-i", str(srt_path), "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-c:s", "mov_text", "-movflags", "+faststart", str(output_path)],
+            check=True, capture_output=True, text=True, timeout=max(180, int(video_duration * 12)),
         )
-        return output_path.read_bytes(), vtt_path.read_bytes(), duration
+        return output_path.read_bytes(), vtt_path.read_bytes(), video_duration
 

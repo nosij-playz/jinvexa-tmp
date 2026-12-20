@@ -23,7 +23,7 @@ from Connectors.jinvexa.models.SessionMemory import SessionMemory
 from Connectors.jinvexa.models.UserProfile import UserProfile
 from Connectors.jinvexa.llm_client import get_llm_settings
 from Connectors.jinvexa.tts import TextToSpeech
-from Connectors.jinvexa.video_generator import render_chapter_video
+from Connectors.jinvexa.video_generator import ensure_minimum_audio_duration, render_chapter_video
 
 storage_cfg = vault_client.get_secret("jinvexa/storage")
 STORAGE_TYPE = storage_cfg.get("STORAGE_TYPE", "postgres")
@@ -265,8 +265,13 @@ async def render_video_chapter(req: VideoRenderRequest) -> Dict[str, Any]:
                 os.remove(temp_audio)
 
     try:
+        audio_bytes, narration_duration, audio_duration = ensure_minimum_audio_duration(audio_bytes)
+        # Keep audio chapter playback itself above the floor, not just the MP4 muxed copy.
+        audio_source_name = (stored_audio or f"jinvexa/audio/{safe_session}_{digest}.mp3").removeprefix("jinvexa/audio/")
+        audio_name = str(Path(audio_source_name).with_suffix(".mp3"))
+        stored_audio = files_client.upload_bytes("audio", audio_name, audio_bytes, "audio/mpeg")
         video_bytes, caption_bytes, duration = await asyncio.to_thread(
-            render_chapter_video, script, req.course_title, req.topic, audio_bytes
+            render_chapter_video, script, req.course_title, req.topic, audio_bytes, narration_duration
         )
         video_file = files_client.upload_bytes("videos", f"{safe_session}_{digest}.mp4", video_bytes, "video/mp4")
         captions_file = files_client.upload_bytes("captions", f"{safe_session}_{digest}.vtt", caption_bytes, "text/vtt")
@@ -275,6 +280,7 @@ async def render_video_chapter(req: VideoRenderRequest) -> Dict[str, Any]:
             "audio_file": stored_audio,
             "captions_file": captions_file,
             "duration_seconds": round(duration, 2),
+            "audio_duration_seconds": round(audio_duration, 2),
             "width": 1280,
             "height": 720,
             "fps": 24,

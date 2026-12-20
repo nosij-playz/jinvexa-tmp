@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from Connectors.jinvexa.video_generator import plan_scenes, render_chapter_video
+from Connectors.jinvexa.video_generator import ensure_minimum_audio_duration, plan_scenes, render_chapter_video
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg tools are required")
@@ -33,16 +33,20 @@ class VideoGeneratorTests(unittest.TestCase):
                 capture_output=True,
                 timeout=30,
             )
+            padded_audio, narration_duration, audio_duration = ensure_minimum_audio_duration(audio_path.read_bytes())
+            self.assertGreaterEqual(audio_duration, 150)
+            self.assertLess(narration_duration, 150)
             mp4, vtt, duration = render_chapter_video(
                 "# Introduction\nLearning is a sequence of ideas.\n\n## Example\nA visual explanation makes the process easier to understand.",
                 "Video systems",
                 "How the process works",
-                audio_path.read_bytes(),
+                padded_audio,
+                narration_duration,
             )
             self.assertGreater(len(mp4), 10_000)
             self.assertIn(b"WEBVTT", vtt)
             self.assertIn(b"visual explanation", vtt)
-            self.assertGreater(duration, 2)
+            self.assertGreaterEqual(duration, 180)
 
             result = subprocess.run(
                 ["ffprobe", "-v", "error", "-show_streams", "-of", "json", "-"],
@@ -55,6 +59,10 @@ class VideoGeneratorTests(unittest.TestCase):
             self.assertIn("h264", [stream["codec_name"] for stream in streams])
             self.assertIn("aac", [stream["codec_name"] for stream in streams])
             self.assertIn("mov_text", [stream["codec_name"] for stream in streams])
+            audio_stream = next(stream for stream in streams if stream["codec_name"] == "aac")
+            video_stream = next(stream for stream in streams if stream["codec_name"] == "h264")
+            self.assertGreaterEqual(float(audio_stream["duration"]), 150)
+            self.assertGreaterEqual(float(video_stream["duration"]), 180)
 
 
 if __name__ == "__main__":
