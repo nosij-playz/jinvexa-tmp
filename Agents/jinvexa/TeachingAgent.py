@@ -172,14 +172,14 @@ class TeachingAgent(BaseAgent):
                 })
         
         # Generate lessons with bounded concurrency to respect free-tier LLM & TTS limits
-        sem = asyncio.Semaphore(3)
+        sem = asyncio.Semaphore(4)
 
         async def _bounded_generate(task: Dict) -> Dict:
             async with sem:
                 return await self._generate_lesson_async(task)
 
-        self.log_reasoning("Generating lessons...", f"Generating {len(lesson_tasks)} lessons with concurrency=3", "thinking")
-        print(f"\n🚀 Generating {len(lesson_tasks)} lessons (concurrency=3)...")
+        self.log_reasoning("Generating lessons...", f"Generating {len(lesson_tasks)} lessons with concurrency=4", "thinking")
+        print(f"\n🚀 Generating {len(lesson_tasks)} lessons (concurrency=4)...")
         
         results = await asyncio.gather(*[
             _bounded_generate(task) for task in lesson_tasks
