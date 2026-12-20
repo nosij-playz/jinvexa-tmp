@@ -192,7 +192,8 @@ class EventReq(BaseModel):
 class TokenReq(BaseModel):
     label: str = Field(..., min_length=2)
     scopes: List[str] = ["read:all"]
-    expires_hours: int = Field(default=24, ge=1, le=720)
+    expires_hours: int = Field(default=24, ge=1, le=8760)
+    expires_at: Optional[str] = None
 
 
 class CopilotReq(BaseModel):

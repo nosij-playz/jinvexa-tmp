@@ -141,6 +141,7 @@ class TokenCreateReq(BaseModel):
     label: str
     scopes: List[str] = ["read:all"]
     expires_hours: int = 24
+    expires_at: Optional[str] = None
     created_by: str = ""
 
 
@@ -420,7 +421,10 @@ def list_tokens(org_id: str):
 
 @router.post("/{org_id}/tokens")
 def create_token(org_id: str, req: TokenCreateReq):
-    return org_store.create_access_token(org_id, **req.model_dump())
+    try:
+        return org_store.create_access_token(org_id, **req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{org_id}/tokens/{token_id}/revoke")

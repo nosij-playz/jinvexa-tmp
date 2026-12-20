@@ -1095,11 +1095,25 @@ class OrgStore:
     # ==================== ORG ACCESS TOKENS (PLATFORM ADMIN GATE) ====================
 
     def create_access_token(self, org_id: str, label: str, scopes: Optional[List[str]] = None,
-                            expires_hours: int = 24, created_by: str = "") -> Dict[str, Any]:
+                            expires_hours: int = 24, expires_at: Optional[str] = None,
+                            created_by: str = "") -> Dict[str, Any]:
         self.ensure_tables()
         tid = f"otk_{uuid.uuid4().hex[:10]}"
         raw_tok, tok_hash, prefix = _new_token("orgtok")
-        expires_at = (datetime.now(timezone.utc) + timedelta(hours=max(1, expires_hours))).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        if expires_at:
+            raw_exp = str(expires_at).strip()
+            if len(raw_exp) == 10 and raw_exp[4] == "-" and raw_exp[7] == "-":
+                exp_dt = datetime.fromisoformat(f"{raw_exp}T23:59:59+00:00")
+            else:
+                exp_dt = datetime.fromisoformat(raw_exp.replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if exp_dt <= now_dt:
+                raise ValueError("Expiry date must be in the future.")
+            resolved_expires_at = exp_dt.isoformat()
+        else:
+            resolved_expires_at = (now_dt + timedelta(hours=max(1, expires_hours))).isoformat()
         now = _now_iso()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -1108,10 +1122,10 @@ class OrgStore:
                     INSERT INTO org_access_tokens (id, org_id, label, token_hash, token_prefix, scopes, expires_at, revoked, created_by, created_at)
                     VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s,FALSE,%s,%s)
                     """,
-                    (tid, org_id, label.strip(), tok_hash, prefix, json.dumps(scopes or ["read:all"]), expires_at, created_by, now),
+                    (tid, org_id, label.strip(), tok_hash, prefix, json.dumps(scopes or ["read:all"]), resolved_expires_at, created_by, now),
                 )
             conn.commit()
-        return {"id": tid, "org_id": org_id, "label": label, "token": raw_tok, "token_prefix": prefix, "scopes": scopes or ["read:all"], "expires_at": expires_at, "revoked": False}
+        return {"id": tid, "org_id": org_id, "label": label, "token": raw_tok, "token_prefix": prefix, "scopes": scopes or ["read:all"], "expires_at": resolved_expires_at, "revoked": False}
 
     def list_access_tokens(self, org_id: str) -> List[Dict[str, Any]]:
         self.ensure_tables()
