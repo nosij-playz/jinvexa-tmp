@@ -172,6 +172,7 @@ class EventReq(BaseModel):
     event_type: str
     duration_seconds: int = 0
     metadata: Dict[str, Any] = {}
+    ip_address: str = ""
     device_info: str = ""
 
 
