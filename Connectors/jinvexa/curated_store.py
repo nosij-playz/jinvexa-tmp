@@ -43,6 +43,8 @@ def _row_to_curated(row: Any) -> Dict[str, Any]:
             "created_by": d.get("created_by"),
             "created_at": d.get("created_at"),
             "updated_at": d.get("updated_at"),
+            "archived_at": d.get("archived_at"),
+            "status_before_archive": d.get("status_before_archive"),
         }
     (
         cid,
@@ -66,6 +68,8 @@ def _row_to_curated(row: Any) -> Dict[str, Any]:
         created_by,
         created_at,
         updated_at,
+        archived_at,
+        status_before_archive,
     ) = row
     return {
         "id": cid,
@@ -89,6 +93,8 @@ def _row_to_curated(row: Any) -> Dict[str, Any]:
         "created_by": created_by,
         "created_at": created_at,
         "updated_at": updated_at,
+        "archived_at": archived_at,
+        "status_before_archive": status_before_archive,
     }
 
 
@@ -122,9 +128,13 @@ class CuratedStore:
             session_id TEXT,
             created_by TEXT,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            archived_at TEXT,
+            status_before_archive TEXT
         );
         ALTER TABLE curated_courses ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General';
+        ALTER TABLE curated_courses ADD COLUMN IF NOT EXISTS archived_at TEXT;
+        ALTER TABLE curated_courses ADD COLUMN IF NOT EXISTS status_before_archive TEXT;
         CREATE INDEX IF NOT EXISTS idx_curated_status ON curated_courses(status);
         CREATE INDEX IF NOT EXISTS idx_curated_category ON curated_courses(category);
         CREATE INDEX IF NOT EXISTS idx_curated_expiry ON curated_courses(expiry_date);
@@ -154,7 +164,7 @@ class CuratedStore:
             logger.warning("Failed to ensure curated/dag_runs tables: %s", exc)
             raise
 
-    def list_curated(self, include_content: bool = False) -> List[Dict[str, Any]]:
+    def list_curated(self, include_content: bool = False, include_archived: bool = False) -> List[Dict[str, Any]]:
         self.ensure_tables()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -164,10 +174,12 @@ class CuratedStore:
                            document_path, document_filename, document_content, status, is_expired,
                            doc_quality_status, doc_quality_score, doc_quality_report,
                            course_quality_status, course_quality_score, course_quality_report,
-                           session_id, created_by, created_at, updated_at
+                           session_id, created_by, created_at, updated_at, archived_at, status_before_archive
                     FROM curated_courses
+                    WHERE (%s OR archived_at IS NULL)
                     ORDER BY created_at DESC
-                    """
+                    """,
+                    (include_archived,),
                 )
                 rows = cur.fetchall()
         items = [_row_to_curated(r) for r in rows]
@@ -188,7 +200,7 @@ class CuratedStore:
                            document_path, document_filename, document_content, status, is_expired,
                            doc_quality_status, doc_quality_score, doc_quality_report,
                            course_quality_status, course_quality_score, course_quality_report,
-                           session_id, created_by, created_at, updated_at
+                           session_id, created_by, created_at, updated_at, archived_at, status_before_archive
                     FROM curated_courses
                     WHERE id = %s
                     """,
@@ -288,14 +300,29 @@ class CuratedStore:
             conn.commit()
         return self.get_curated(curated_id)
 
-    def delete_curated(self, curated_id: str) -> bool:
+    def archive_curated(self, curated_id: str) -> bool:
         self.ensure_tables()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM curated_courses WHERE id = %s", (curated_id,))
+                cur.execute(
+                    "UPDATE curated_courses SET status_before_archive=status, status='archived', archived_at=%s, updated_at=%s WHERE id=%s AND archived_at IS NULL",
+                    (_now_iso(), _now_iso(), curated_id),
+                )
                 deleted = cur.rowcount > 0
             conn.commit()
         return deleted
+
+    def restore_curated(self, curated_id: str) -> bool:
+        self.ensure_tables()
+        with postgres_db.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE curated_courses SET status=COALESCE(status_before_archive, 'pending_review'), status_before_archive=NULL, archived_at=NULL, updated_at=%s WHERE id=%s AND archived_at IS NOT NULL",
+                    (_now_iso(), curated_id),
+                )
+                restored = cur.rowcount > 0
+            conn.commit()
+        return restored
 
     def expire_overdue_curated(self, as_of_date: Optional[str] = None) -> Dict[str, Any]:
         """Mark expired curated docs as rejected and flag all respective generated courses as expired."""

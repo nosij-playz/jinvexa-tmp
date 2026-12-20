@@ -210,7 +210,6 @@ class FilesProxyClient:
             timeout=self.timeout,
         )
 
-
 class AgentsClient:
     def __init__(self, product: str = "jinvexa", timeout: int = 300):
         self.base_url = _service_base("AGENTS_SERVICE_URL", "http://agents:8001", product)

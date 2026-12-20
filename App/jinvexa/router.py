@@ -793,9 +793,9 @@ async def admin_me(current_admin: Dict[str, Any] = Depends(get_any_admin_user)):
 
 
 @router.get("/admin/curated")
-async def admin_list_curated(current_user: Dict[str, Any] = Depends(get_admin_user)):
+async def admin_list_curated(include_archived: bool = False, current_user: Dict[str, Any] = Depends(get_admin_user)):
     def _fetch():
-        r = requests.get(f"{CONNECTORS_BASE}/curated", timeout=15)
+        r = requests.get(f"{CONNECTORS_BASE}/curated", params={"include_archived": include_archived}, timeout=15)
         r.raise_for_status()
         return r.json()
     return await _run_sync(_fetch)
@@ -950,16 +950,34 @@ async def admin_upload_curated(
 @router.delete("/admin/curated/{curated_id}")
 async def admin_delete_curated(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
     def _del():
-        try:
-            requests.delete(f"{VECTORS_BASE}/documents/{curated_id}", timeout=10)
-        except Exception:
-            pass
         r = requests.delete(f"{CONNECTORS_BASE}/curated/{curated_id}", timeout=15)
         if r.status_code == 404:
-            raise HTTPException(status_code=404, detail="Curated course not found")
+            raise HTTPException(status_code=404, detail="Curated course not found or already archived")
         r.raise_for_status()
         return r.json()
     return await _run_sync(_del)
+
+
+@router.post("/admin/curated/{curated_id}/archive")
+async def admin_archive_curated(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    def _archive():
+        r = requests.post(f"{CONNECTORS_BASE}/curated/{curated_id}/archive", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Curated course not found or already archived")
+        r.raise_for_status()
+        return r.json()
+    return await _run_sync(_archive)
+
+
+@router.post("/admin/curated/{curated_id}/restore")
+async def admin_restore_curated(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    def _restore():
+        r = requests.post(f"{CONNECTORS_BASE}/curated/{curated_id}/restore", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Archived curated course not found")
+        r.raise_for_status()
+        return r.json()
+    return await _run_sync(_restore)
 
 
 class CuratedChatRequest(BaseModel):

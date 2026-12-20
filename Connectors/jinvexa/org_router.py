@@ -375,8 +375,9 @@ def publish_course(org_id: str, course_id: str):
 
 
 @router.get("/{org_id}/assignments")
-def list_assignments(org_id: str):
-    return {"assignments": org_store.list_assignments(org_id)}
+def list_assignments(org_id: str, scope_groups: Optional[str] = None):
+    scope = None if scope_groups is None else [value for value in scope_groups.split(",") if value]
+    return {"assignments": org_store.list_assignments(org_id, scope)}
 
 
 @router.post("/{org_id}/assignments")
@@ -397,13 +398,15 @@ def record_event(org_id: str, req: EventReq):
 
 
 @router.get("/{org_id}/reports/overview")
-def reports_overview(org_id: str):
-    return org_store.reports_overview(org_id)
+def reports_overview(org_id: str, scope_groups: Optional[str] = None):
+    scope = None if scope_groups is None else [value for value in scope_groups.split(",") if value]
+    return org_store.reports_overview(org_id, scope)
 
 
 @router.get("/{org_id}/reports/risk-signals")
-def risk_signals(org_id: str):
-    return {"risk_signals": org_store.compute_risk_signals(org_id)}
+def risk_signals(org_id: str, scope_groups: Optional[str] = None):
+    scope = None if scope_groups is None else [value for value in scope_groups.split(",") if value]
+    return {"risk_signals": org_store.compute_risk_signals(org_id, scope)}
 
 
 @router.get("/{org_id}/reports/members/{membership_id}")

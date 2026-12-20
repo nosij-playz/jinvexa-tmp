@@ -76,6 +76,12 @@ def _require_org_scope(user: Dict[str, Any], allowed_roles: tuple[str, ...] = ("
     return str(org_id)
 
 
+def _scope_group_params(user: Dict[str, Any]) -> Dict[str, str]:
+    if user.get("role") != "org_sub_admin":
+        return {}
+    return {"scope_groups": ",".join(str(value) for value in (user.get("scope_group_ids") or []))}
+
+
 def _handle_resp(r: requests.Response) -> Any:
     if r.status_code >= 400:
         detail = r.text
@@ -344,6 +350,11 @@ async def add_member(req: MemberReq, user: Dict[str, Any] = Depends(get_any_admi
     # Sub-admin cannot create main admins or other sub-admins
     if user.get("role") == "org_sub_admin" and req.role != "learner":
         raise HTTPException(status_code=403, detail="Sub-admins can only add learners within their scope")
+    if user.get("role") == "org_sub_admin":
+        permitted_groups = set(user.get("scope_group_ids") or [])
+        requested_groups = set(req.scope_group_ids or [])
+        if not requested_groups or not requested_groups.issubset(permitted_groups):
+            raise HTTPException(status_code=403, detail="Choose one or more groups within your assigned scope")
     def _do():
         res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/{org_id}/members", json=req.model_dump(), timeout=15))
         _audit(user, "member_added", org_id=org_id, resource_type="member", resource_id=res.get("id", ""),
@@ -621,12 +632,16 @@ async def publish_org_course(course_id: str, user: Dict[str, Any] = Depends(get_
 @router.get("/assignments")
 async def list_assignments(user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user)
-    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/assignments", timeout=10)))
+    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/assignments", params=_scope_group_params(user), timeout=10)))
 
 
 @router.post("/assignments")
 async def assign_course(req: AssignReq, user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user, ("org_main_admin", "org_sub_admin"))
+    if user.get("role") == "org_sub_admin":
+        permitted_groups = set(user.get("scope_group_ids") or [])
+        if req.target_type != "group" or req.target_value not in permitted_groups:
+            raise HTTPException(status_code=403, detail="Sub-admins can assign courses only to groups within their assigned scope")
     def _do():
         res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/{org_id}/assignments", json={**req.model_dump(), "assigned_by": user.get("username", "")}, timeout=10))
         _audit(user, "org_course_assigned", org_id=org_id, resource_type="assignment", resource_id=res.get("id", ""),
@@ -666,13 +681,13 @@ async def record_event(req: EventReq, user: Dict[str, Any] = Depends(get_current
 @router.get("/reports/overview")
 async def reports_overview(user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user)
-    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/overview", timeout=10)))
+    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/overview", params=_scope_group_params(user), timeout=10)))
 
 
 @router.get("/reports/risk-signals")
 async def reports_risk_signals(user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user)
-    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/risk-signals", timeout=10)))
+    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/risk-signals", params=_scope_group_params(user), timeout=10)))
 
 
 @router.get("/reports/members/{membership_id}")
@@ -695,7 +710,7 @@ async def report_member_detail(membership_id: str, user: Dict[str, Any] = Depend
 async def export_reports_csv(user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user)
     def _build():
-        members = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/members", timeout=10)).get("members", [])
+        members = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/members", params=_scope_group_params(user), timeout=10)).get("members", [])
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["username", "full_name", "email", "role", "category", "department", "status", "created_at"])
@@ -740,7 +755,12 @@ async def revoke_token(token_id: str, user: Dict[str, Any] = Depends(get_any_adm
 @router.get("/audit-logs")
 async def list_audit_logs(limit: int = Query(default=100, ge=1, le=500), user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user)
-    return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/audit-logs", params={"org_id": org_id, "limit": limit}, timeout=10)))
+    def _fetch():
+        logs = _handle_resp(requests.get(f"{CONNECTORS_ORG}/audit-logs", params={"org_id": org_id, "limit": limit}, timeout=10)).get("audit_logs", [])
+        if user.get("role") == "org_sub_admin":
+            logs = [entry for entry in logs if str(entry.get("actor_id")) == str(user.get("user_id"))]
+        return {"audit_logs": logs}
+    return await run_in_threadpool(_fetch)
 
 
 # ==================== PERMISSION-AWARE AI COPILOT (FULL READ + ACTION PARITY) ====================
@@ -926,19 +946,19 @@ async def org_copilot_chat(req: CopilotReq, user: Dict[str, Any] = Depends(get_a
 
     # 2. Gather FULL live dashboard context (respecting sub-admin scope!)
     def _gather_context():
-        ov = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/overview", timeout=10))
-        params = {}
-        if user.get("role") == "org_sub_admin":
-            params["scope_groups"] = ",".join(user.get("scope_group_ids") or [])
+        params = _scope_group_params(user)
+        ov = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/overview", params=params, timeout=10))
         members = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/members", params=params, timeout=10)).get("members", [])
         groups = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/groups", params=params, timeout=10)).get("groups", [])
         docs = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/documents", timeout=10)).get("documents", [])
         courses = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/courses", timeout=10)).get("courses", [])
-        assigns = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/assignments", timeout=10)).get("assignments", [])
-        signals = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/risk-signals", timeout=10)).get("risk_signals", [])
+        assigns = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/assignments", params=params, timeout=10)).get("assignments", [])
+        signals = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/risk-signals", params=params, timeout=10)).get("risk_signals", [])
         invites = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/invitations", timeout=10)).get("invitations", []) if user.get("role") == "org_main_admin" else []
         tokens = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/tokens", timeout=10)).get("tokens", []) if user.get("role") == "org_main_admin" else []
         audits = _handle_resp(requests.get(f"{CONNECTORS_ORG}/audit-logs", params={"org_id": org_id, "limit": 10}, timeout=10)).get("audit_logs", [])
+        if user.get("role") == "org_sub_admin":
+            audits = [entry for entry in audits if str(entry.get("actor_id")) == str(user.get("user_id"))]
         qr = requests.post(f"{VECTORS_BASE}/org/query", json={"org_id": org_id, "question": req.message, "top_k": 3}, timeout=20)
         excerpts = qr.json().get("results", []) if qr.status_code == 200 else []
         return ov, members, groups, docs, courses, assigns, signals, invites, tokens, audits, excerpts

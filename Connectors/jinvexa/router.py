@@ -559,8 +559,8 @@ class DagRunCreateRequest(BaseModel):
 
 
 @router.get("/curated")
-def list_curated_courses(include_content: bool = False):
-    return {"curated_courses": curated_store.list_curated(include_content=include_content)}
+def list_curated_courses(include_content: bool = False, include_archived: bool = False):
+    return {"curated_courses": curated_store.list_curated(include_content=include_content, include_archived=include_archived)}
 
 
 @router.get("/curated/{curated_id}")
@@ -587,9 +587,23 @@ def update_curated_course(curated_id: str, req: CuratedUpdateRequest):
 
 @router.delete("/curated/{curated_id}")
 def delete_curated_course(curated_id: str):
-    if not curated_store.delete_curated(curated_id):
-        raise HTTPException(status_code=404, detail="Curated course not found")
-    return {"status": "deleted", "id": curated_id}
+    if not curated_store.archive_curated(curated_id):
+        raise HTTPException(status_code=404, detail="Curated course not found or already archived")
+    return {"status": "archived", "id": curated_id}
+
+
+@router.post("/curated/{curated_id}/archive")
+def archive_curated_course(curated_id: str):
+    if not curated_store.archive_curated(curated_id):
+        raise HTTPException(status_code=404, detail="Curated course not found or already archived")
+    return {"status": "archived", "id": curated_id}
+
+
+@router.post("/curated/{curated_id}/restore")
+def restore_curated_course(curated_id: str):
+    if not curated_store.restore_curated(curated_id):
+        raise HTTPException(status_code=404, detail="Archived curated course not found")
+    return {"status": "restored", "id": curated_id}
 
 
 @router.post("/curated/expire-check")

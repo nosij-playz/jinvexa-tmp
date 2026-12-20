@@ -481,6 +481,23 @@ class OrgStore:
                         json.dumps(scope_unit_ids or []), json.dumps(scope_group_ids or []), now, now,
                     ),
                 )
+                # Keep the displayed group scope and the actual group roster in sync.
+                # Sub-admin member lists are joined through org_group_members, so
+                # storing scope_group_ids alone would create an invisible learner.
+                group_ids = list(dict.fromkeys(scope_group_ids or []))
+                if group_ids:
+                    cur.execute(
+                        "SELECT id FROM org_groups WHERE org_id=%s AND id = ANY(%s)",
+                        (org_id, group_ids),
+                    )
+                    valid_group_ids = {row["id"] for row in cur.fetchall()}
+                    if valid_group_ids != set(group_ids):
+                        raise ValueError("One or more selected groups do not belong to this organisation")
+                    for group_id in group_ids:
+                        cur.execute(
+                            "INSERT INTO org_group_members (id, org_id, group_id, membership_id, added_at) VALUES (%s,%s,%s,%s,%s)",
+                            (f"gm_{uuid.uuid4().hex[:10]}", org_id, group_id, mid, now),
+                        )
             conn.commit()
         return self.get_member(org_id, mid) or {"id": mid, "username": username}
 
@@ -848,7 +865,7 @@ class OrgStore:
             conn.commit()
         return {"id": aid, "org_id": org_id, "course_id": course_id, "status": "active", **payload}
 
-    def list_assignments(self, org_id: str) -> List[Dict[str, Any]]:
+    def list_assignments(self, org_id: str, scope_group_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         self.ensure_tables()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -858,9 +875,15 @@ class OrgStore:
                     FROM org_course_assignments a
                     LEFT JOIN org_courses c ON c.id = a.course_id
                     WHERE a.org_id=%s
+                      AND (%s::text[] IS NULL OR
+                           (a.target_type='group' AND a.target_value=ANY(%s)) OR
+                           (a.target_type='member' AND a.target_value IN (
+                             SELECT gm.membership_id FROM org_group_members gm
+                             WHERE gm.org_id=a.org_id AND gm.group_id=ANY(%s)
+                           )))
                     ORDER BY a.created_at DESC
                     """,
-                    (org_id,),
+                    (org_id, scope_group_ids, scope_group_ids or [], scope_group_ids or []),
                 )
                 return [dict(r) for r in cur.fetchall()]
 
@@ -916,25 +939,48 @@ class OrgStore:
             conn.commit()
         return {"id": eid, "org_id": org_id, "created_at": now}
 
-    def reports_overview(self, org_id: str) -> Dict[str, Any]:
+    def reports_overview(self, org_id: str, scope_group_ids: Optional[List[str]] = None) -> Dict[str, Any]:
         self.ensure_tables()
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) AS c FROM org_memberships WHERE org_id=%s AND role='learner'", (org_id,))
+                if scope_group_ids is None:
+                    cur.execute("SELECT COUNT(*) AS c FROM org_memberships WHERE org_id=%s AND role='learner'", (org_id,))
+                elif scope_group_ids:
+                    cur.execute("SELECT COUNT(DISTINCT m.id) AS c FROM org_memberships m JOIN org_group_members gm ON gm.membership_id=m.id WHERE m.org_id=%s AND gm.org_id=%s AND gm.group_id=ANY(%s) AND m.role='learner'", (org_id, org_id, scope_group_ids))
+                else:
+                    cur.execute("SELECT 0 AS c")
                 learners = int(cur.fetchone()["c"])
-                cur.execute("SELECT COUNT(*) AS c FROM org_memberships WHERE org_id=%s AND role='org_sub_admin'", (org_id,))
+                if scope_group_ids is None:
+                    cur.execute("SELECT COUNT(*) AS c FROM org_memberships WHERE org_id=%s AND role='org_sub_admin'", (org_id,))
+                elif scope_group_ids:
+                    cur.execute("SELECT COUNT(DISTINCT m.id) AS c FROM org_memberships m JOIN org_group_members gm ON gm.membership_id=m.id WHERE m.org_id=%s AND gm.org_id=%s AND gm.group_id=ANY(%s) AND m.role='org_sub_admin'", (org_id, org_id, scope_group_ids))
+                else:
+                    cur.execute("SELECT 0 AS c")
                 sub_admins = int(cur.fetchone()["c"])
                 cur.execute("SELECT COUNT(*) AS c FROM org_courses WHERE org_id=%s", (org_id,))
                 courses = int(cur.fetchone()["c"])
                 cur.execute("SELECT COUNT(*) AS c FROM org_courses WHERE org_id=%s AND status='published'", (org_id,))
                 published = int(cur.fetchone()["c"])
-                cur.execute("SELECT COUNT(*) AS c, COALESCE(SUM(duration_seconds), 0) AS s FROM learning_events WHERE org_id=%s", (org_id,))
+                event_scope = ""
+                event_params: tuple = ()
+                if scope_group_ids is not None:
+                    if scope_group_ids:
+                        event_scope = " AND user_id IN (SELECT m.user_id FROM org_memberships m JOIN org_group_members gm ON gm.membership_id=m.id WHERE m.org_id=%s AND gm.org_id=%s AND gm.group_id=ANY(%s))"
+                        event_params = (org_id, org_id, scope_group_ids)
+                    else:
+                        event_scope = " AND FALSE"
+                cur.execute("SELECT COUNT(*) AS c, COALESCE(SUM(duration_seconds), 0) AS s FROM learning_events WHERE org_id=%s" + event_scope, (org_id, *event_params))
                 ev = cur.fetchone()
                 total_events = int(ev["c"])
                 total_minutes = round(int(ev["s"]) / 60.0, 1)
-                cur.execute("SELECT COUNT(*) AS c FROM learning_events WHERE org_id=%s AND event_type='lesson_completed'", (org_id,))
+                cur.execute("SELECT COUNT(*) AS c FROM learning_events WHERE org_id=%s AND event_type='lesson_completed'" + event_scope, (org_id, *event_params))
                 completions = int(cur.fetchone()["c"])
-                cur.execute("SELECT COUNT(*) AS c FROM org_course_assignments WHERE org_id=%s AND status='active'", (org_id,))
+                if scope_group_ids is None:
+                    cur.execute("SELECT COUNT(*) AS c FROM org_course_assignments WHERE org_id=%s AND status='active'", (org_id,))
+                elif scope_group_ids:
+                    cur.execute("SELECT COUNT(*) AS c FROM org_course_assignments a WHERE a.org_id=%s AND a.status='active' AND ((a.target_type='group' AND a.target_value=ANY(%s)) OR (a.target_type='member' AND a.target_value IN (SELECT gm.membership_id FROM org_group_members gm WHERE gm.org_id=%s AND gm.group_id=ANY(%s))))", (org_id, scope_group_ids, org_id, scope_group_ids))
+                else:
+                    cur.execute("SELECT 0 AS c")
                 active_assignments = int(cur.fetchone()["c"])
         return {
             "org_id": org_id,
@@ -948,13 +994,18 @@ class OrgStore:
             "lesson_completions": completions,
         }
 
-    def compute_risk_signals(self, org_id: str) -> List[Dict[str, Any]]:
+    def compute_risk_signals(self, org_id: str, scope_group_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Generate explainable, auditable RISK SIGNALS (never definitive cheating verdicts)."""
         self.ensure_tables()
         signals: List[Dict[str, Any]] = []
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT user_id, event_type, ip_address, device_info, created_at FROM learning_events WHERE org_id=%s ORDER BY created_at DESC LIMIT 500", (org_id,))
+                if scope_group_ids is None:
+                    cur.execute("SELECT user_id, event_type, ip_address, device_info, created_at FROM learning_events WHERE org_id=%s ORDER BY created_at DESC LIMIT 500", (org_id,))
+                elif scope_group_ids:
+                    cur.execute("SELECT e.user_id, e.event_type, e.ip_address, e.device_info, e.created_at FROM learning_events e WHERE e.org_id=%s AND e.user_id IN (SELECT m.user_id FROM org_memberships m JOIN org_group_members gm ON gm.membership_id=m.id WHERE m.org_id=%s AND gm.org_id=%s AND gm.group_id=ANY(%s)) ORDER BY e.created_at DESC LIMIT 500", (org_id, org_id, org_id, scope_group_ids))
+                else:
+                    return []
                 rows = [dict(r) for r in cur.fetchall()]
         by_user: Dict[str, List[Dict[str, Any]]] = {}
         for r in rows:
