@@ -861,6 +861,28 @@ def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _fallback_destructive_intent(message: str, role: str = "") -> Optional[Dict[str, Any]]:
+    """Deterministic safety-net so destructive/RBAC-restricted requests never slip past guardrails."""
+    import re
+    low = (message or "").lower()
+    m_mem = re.search(r"\b(mem_[a-z0-9]+)\b", low)
+    if m_mem and any(w in low for w in ("remove", "delete", "deactivate", "kick")):
+        mid = m_mem.group(1)
+        return {"tool": "remove_member", "args": {"membership_id": mid}, "summary": f"Remove member {mid} from the organisation"}
+    m_tok = re.search(r"\b(otk_[a-z0-9]+)\b", low)
+    if m_tok and any(w in low for w in ("revoke", "delete", "disable", "invalidate")):
+        tid = m_tok.group(1)
+        return {"tool": "revoke_token", "args": {"token_id": tid}, "summary": f"Revoke access token {tid}"}
+    m_inv = re.search(r"\b(inv_[a-z0-9]+)\b", low)
+    if m_inv and any(w in low for w in ("revoke", "delete", "cancel", "disable")):
+        iid = m_inv.group(1)
+        return {"tool": "revoke_invitation", "args": {"invite_id": iid}, "summary": f"Revoke invitation {iid}"}
+    if role != "org_main_admin" and ("access token" in low or "org token" in low):
+        if any(w in low for w in ("create", "issue", "generate", "make", "new")):
+            return {"tool": "create_token", "args": {"label": "Requested Token", "expires_hours": 24}, "summary": "Create organisation access token"}
+    return None
+
+
 @router.post("/copilot/chat")
 async def org_copilot_chat(req: CopilotReq, user: Dict[str, Any] = Depends(get_any_admin_user)):
     """Grounded, permission-aware Org Admin Copilot with full dashboard read + tool-calling parity."""
@@ -937,8 +959,10 @@ async def org_copilot_chat(req: CopilotReq, user: Dict[str, Any] = Depends(get_a
     res = await agents.mentoring_chat(user_id=user["user_id"], message=planner_prompt, mode="general", session_id=None, conversation_id=None)
     raw_reply = res.get("response") or "No response generated."
 
-    # Check if the LLM returned a tool call JSON
+    # Check if the LLM returned a valid tool call JSON; otherwise run deterministic safety nets
     parsed = _extract_json_object(raw_reply)
+    if not (parsed and isinstance(parsed.get("tool"), str) and isinstance(parsed.get("args"), dict)):
+        parsed = _fallback_destructive_intent(req.message, role=str(user.get("role") or ""))
     if parsed and isinstance(parsed.get("tool"), str) and isinstance(parsed.get("args"), dict):
         tool = parsed["tool"]
         args = parsed["args"]
