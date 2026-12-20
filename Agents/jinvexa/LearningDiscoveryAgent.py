@@ -642,13 +642,12 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         for concept in gap_analysis.get("unknown", []):
             confidence_scores[concept.get("concept", "")] = concept.get("confidence", 0.0)
         
-        # Calculate estimated time with fallback
-        total_hours = sum(
-            u.get("estimated_time_hours", 4) 
-            for u in gap_analysis.get("unknown", [])
-        )
-        if total_hours == 0:
-            total_hours = 10
+        # Calculate realistic estimated time (scaled to planned lessons, never inflated by raw graph nodes)
+        target_weeks = max(1, min(16, int(getattr(profile, "target_weeks", 0) or 4)))
+        planned_lessons = 6 if target_weeks <= 2 else (8 if target_weeks <= 4 else (12 if target_weeks <= 8 else 16))
+        total_hours = max(1, round(planned_lessons * 0.25, 1))
+        if isinstance(total_hours, float) and total_hours.is_integer():
+            total_hours = int(total_hours)
         
         return LearningPlan(
             main_topic=main_topic,
@@ -1403,11 +1402,12 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         for concept in gap_analysis.get("unknown", []):
             confidence_scores[concept["concept"]] = concept.get("confidence", 0.0)
         
-        # Calculate estimated time
-        total_hours = sum(
-            u.get("estimated_time_hours", 4) 
-            for u in gap_analysis.get("unknown", [])
-        )
+        # Calculate realistic estimated time (scaled to planned lessons, never inflated by raw graph nodes)
+        target_weeks = max(1, min(16, int(getattr(profile, "target_weeks", 0) or 4)))
+        planned_lessons = 6 if target_weeks <= 2 else (8 if target_weeks <= 4 else (12 if target_weeks <= 8 else 16))
+        total_hours = max(1, round(planned_lessons * 0.25, 1))
+        if isinstance(total_hours, float) and total_hours.is_integer():
+            total_hours = int(total_hours)
         
         return LearningPlan(
             main_topic=main_topic,
@@ -1666,7 +1666,9 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         
         # Generate dynamic questions using LLM
         self.log_reasoning("Generating personalized questions...", "Creating questions based on your profile", "thinking")
-        questions = await self._generate_dynamic_questions(session_id, concepts, user_profile)
+        questions = self._ensure_weeks_question(
+            await self._generate_dynamic_questions(session_id, concepts, user_profile)
+        )
         self.sessions[session_id]["questions"] = questions
         self.log_reasoning("Questions ready", f"Generated {len(questions)} questions for you", "success")
         
@@ -1783,8 +1785,10 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         
         # Generate dynamic questions using LLM (based on the extracted content)
         self.log_reasoning("Generating personalized questions...", "Creating questions based on extracted content", "thinking")
-        questions = await self._generate_dynamic_questions_for_reference(
-            session_id, concepts, user_profile, extracted_data
+        questions = self._ensure_weeks_question(
+            await self._generate_dynamic_questions_for_reference(
+                session_id, concepts, user_profile, extracted_data
+            )
         )
         self.sessions[session_id]["questions"] = questions
         self.log_reasoning("Questions ready", f"Generated {len(questions)} questions for you", "success")
@@ -1983,6 +1987,43 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
             }
         ]
 
+    def _ensure_weeks_question(self, questions: List[Dict]) -> List[Dict]:
+        """Always end discovery Q&A with a chat question asking planned weeks."""
+        qs = list(questions or [])
+        if not any(
+            isinstance(q, dict) and (q.get("id") == "target_weeks" or q.get("key") == "target_weeks")
+            for q in qs
+        ):
+            qs.append({
+                "id": "target_weeks",
+                "type": "mcq",
+                "question": "How many weeks do you plan to take to complete this course? (You can also type any number of weeks.)",
+                "options": [
+                    "1 week (Sprint)",
+                    "2 weeks (Focused)",
+                    "4 weeks (Standard)",
+                    "6 weeks (Balanced)",
+                    "8 weeks (In-depth)",
+                    "12 weeks (Mastery)",
+                ],
+                "key": "target_weeks",
+            })
+        return qs
+
+    def _parse_target_weeks(self, text: str) -> Optional[int]:
+        """Extract a planned week count (1..16) from a natural chat answer."""
+        if not text:
+            return None
+        m = re.search(r"(\d+)\s*(?:week|weeks|wk|wks)\b", text, re.IGNORECASE)
+        if not m:
+            m = re.match(r"^\s*(\d+)\s*$", text)
+        if m:
+            try:
+                return max(1, min(16, int(m.group(1))))
+            except ValueError:
+                return None
+        return None
+
     async def process_answer(
         self,
         session_id: str,
@@ -2010,9 +2051,18 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
                 "answer": answer,
                 "timestamp": datetime.now().isoformat()
             })
+
+            # Capture planned weeks directly from discovery chat
+            is_weeks_q = current_q.get("id") == "target_weeks" or current_q.get("key") == "target_weeks"
+            parsed_weeks = self._parse_target_weeks(answer)
+            if parsed_weeks is not None and (is_weeks_q or re.search(r"\b(?:week|weeks|wk|wks)\b", answer, re.IGNORECASE)):
+                session["target_weeks"] = parsed_weeks
+                if session.get("profile") is not None:
+                    setattr(session["profile"], "target_weeks", parsed_weeks)
             
             # Update profile based on answer
-            await self._update_profile_from_answer_llm(session, current_q, answer)
+            if not is_weeks_q:
+                await self._update_profile_from_answer_llm(session, current_q, answer)
         
         # Check if all questions answered
         if question_index + 1 >= len(questions):
@@ -2107,7 +2157,12 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
             session["learning_plan"] = plan
             session["conversation_complete"] = True
             
-            # Save to memory (including concepts & knowledge_graph!)
+            plan_dict = plan.to_dict() if plan else None
+            target_weeks = max(1, min(16, int(session.get("target_weeks") or 4)))
+            if isinstance(plan_dict, dict):
+                plan_dict["target_weeks"] = target_weeks
+            
+            # Save to memory (including concepts, knowledge_graph & target_weeks!)
             if self.memory:
                 mem_session = self.memory.get_session(session_id)
                 if mem_session:
@@ -2116,14 +2171,17 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
                         knowledge_graph.to_dict() if hasattr(knowledge_graph, "to_dict")
                         else (knowledge_graph or mem_session.knowledge_graph)
                     )
-                    mem_session.learning_plan = plan.to_dict() if plan else None
+                    mem_session.learning_plan = plan_dict
                     mem_session.user_profile = profile.to_dict()
                     mem_session.gap_analysis = gap_analysis
+                    meta = mem_session.metadata if isinstance(mem_session.metadata, dict) else {}
+                    meta["target_weeks"] = target_weeks
+                    mem_session.metadata = meta
                     self.memory.update_session(mem_session)
             
             return {
                 "type": "plan_ready",
-                "plan": plan.to_dict() if plan else None
+                "plan": plan_dict
             }
         except Exception as e:
             self._log(f"Error generating plan: {e}", "error")

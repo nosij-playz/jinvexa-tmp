@@ -370,6 +370,49 @@ async def get_session_detail(session_id: str, current_user: Dict[str, Any] = Dep
 
 # ==================== COURSES, CLASSROOM & MEDIA ====================
 
+def _compute_exact_duration(watch_order: List[Dict[str, Any]], plan: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -> tuple[int, float]:
+    """Return (total_duration_minutes, estimated_time_hours) from actual lessons or realistic planned scope."""
+    if watch_order:
+        total_min = 0.0
+        for item in watch_order:
+            vid_sec = item.get("video_duration_seconds")
+            aud_sec = item.get("audio_duration_seconds")
+            dur_min = item.get("duration_minutes")
+            ctype = (item.get("content_type") or "").lower()
+            if isinstance(vid_sec, (int, float)) and vid_sec > 0:
+                total_min += vid_sec / 60.0
+            elif isinstance(aud_sec, (int, float)) and aud_sec > 0:
+                total_min += aud_sec / 60.0
+            elif isinstance(dur_min, (int, float)) and dur_min > 0:
+                total_min += float(dur_min)
+            elif ctype == "video" or item.get("video_file"):
+                total_min += 8.0
+            elif ctype in ("audio", "male_voice", "female_voice") or item.get("audio_file"):
+                total_min += 6.0
+            else:
+                total_min += 5.0
+        minutes = max(1, int(round(total_min)))
+        hours = round(minutes / 60.0, 1)
+        return minutes, hours
+
+    # Not generated yet: use target_weeks from chat (or cap raw plan hours to avoid inflated graph sums like 472h)
+    raw_hours = plan.get("estimated_time_hours") or 0
+    weeks = (meta or {}).get("target_weeks") or plan.get("target_weeks")
+    if weeks:
+        w = max(1, min(16, int(weeks)))
+        planned_lessons = 6 if w <= 2 else (8 if w <= 4 else (12 if w <= 8 else 16))
+        minutes = planned_lessons * 12
+        return minutes, round(minutes / 60.0, 1)
+    if isinstance(raw_hours, (int, float)) and 0 < raw_hours <= 40:
+        minutes = int(round(raw_hours * 60))
+        return minutes, round(raw_hours, 1)
+    # Fallback cap for legacy sessions whose learning_plan summed raw knowledge-graph concepts
+    phases = len(plan.get("roadmap") or [])
+    planned_lessons = max(6, min(16, phases if phases else 8))
+    minutes = planned_lessons * 12
+    return minutes, round(minutes / 60.0, 1)
+
+
 @router.get("/catalog")
 async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_user)):
     """Return shared Free-to-Start Coursera-style catalog courses available to all learners."""
@@ -386,6 +429,7 @@ async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_u
         plan = s.learning_plan or {}
         audio_count = sum(1 for item in watch_order if item.get("audio_file"))
         video_count = sum(1 for item in watch_order if item.get("video_file"))
+        total_minutes, exact_hours = _compute_exact_duration(watch_order, plan, meta)
         cover_file = meta.get("cover_image") or ""
         cover_image_url = f"/api/v1/jinvexa/media/images/{Path(cover_file).name}" if cover_file else None
         catalog.append({
@@ -398,7 +442,8 @@ async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_u
             "tags": meta.get("tags", []),
             "is_free_catalog": True,
             "goal": plan.get("goal", ""),
-            "estimated_time_hours": plan.get("estimated_time_hours", 0),
+            "estimated_time_hours": exact_hours,
+            "total_duration_minutes": total_minutes,
             "phase_count": len(plan.get("roadmap", [])),
             "has_plan": True,
             "has_course": len(watch_order) > 0,
@@ -432,6 +477,7 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
         plan = s.learning_plan or {}
         concepts = s.concepts or {}
         meta = s.metadata if isinstance(s.metadata, dict) else {}
+        total_minutes, exact_hours = _compute_exact_duration(watch_order, plan, meta)
         cover_file = meta.get("cover_image") or ""
         cover_image_url = f"/api/v1/jinvexa/media/images/{Path(cover_file).name}" if cover_file else None
         courses.append({
@@ -444,7 +490,8 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
                 or "Untitled Learning Path"
             ),
             "goal": plan.get("goal", ""),
-            "estimated_time_hours": plan.get("estimated_time_hours", 0),
+            "estimated_time_hours": exact_hours,
+            "total_duration_minutes": total_minutes,
             "phase_count": len(plan.get("roadmap", [])),
             "has_plan": bool(s.learning_plan),
             "has_course": len(watch_order) > 0,
@@ -463,7 +510,7 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
 
 
 class CourseGenerateBody(BaseModel):
-    target_weeks: int = 4
+    target_weeks: Optional[int] = None
 
 
 @router.post("/courses/{session_id}/generate")
@@ -475,10 +522,16 @@ async def generate_course(
     backend = _backend_client()
     agents = _agents_client()
     session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
-    weeks = max(1, min(16, int(body.target_weeks if body else 4)))
+    meta = session.metadata if isinstance(session.metadata, dict) else {}
+    plan = session.learning_plan if isinstance(session.learning_plan, dict) else {}
+    raw_weeks = (
+        body.target_weeks
+        if (body and body.target_weeks is not None)
+        else (meta.get("target_weeks") or plan.get("target_weeks") or 4)
+    )
+    weeks = max(1, min(16, int(raw_weeks)))
     result = await _run_async(agents.generate_course(session_id, target_weeks=weeks))
     # Trigger Airflow DAG 3 (course_quality_check) + DAG 4 (course_image_pipeline)
-    meta = session.metadata if isinstance(session.metadata, dict) else {}
     dag_trigger = await _run_sync(
         graphs_client.trigger_dag,
         "course_quality_check",
@@ -540,15 +593,27 @@ async def get_course_curriculum(session_id: str, current_user: Dict[str, Any] = 
         enriched["video_url"] = f"/api/v1/jinvexa/media/video/{Path(video_file).name}" if video_file else None
         enriched["captions_url"] = f"/api/v1/jinvexa/media/captions/{Path(captions_file).name}" if captions_file else None
         lessons.append(enriched)
+    meta = session.metadata if isinstance(session.metadata, dict) else {}
+    plan = session.learning_plan if isinstance(session.learning_plan, dict) else {}
+    total_minutes, exact_hours = _compute_exact_duration(lessons, plan, meta)
+    enriched_plan = dict(plan) if plan else None
+    if enriched_plan is not None:
+        enriched_plan["estimated_time_hours"] = exact_hours
+        enriched_plan["total_duration_minutes"] = total_minutes
+        if meta.get("target_weeks") and not enriched_plan.get("target_weeks"):
+            enriched_plan["target_weeks"] = meta["target_weeks"]
     return {
         "session_id": session_id,
         "main_topic": (
             (manifest or {}).get("main_topic")
-            or (session.learning_plan or {}).get("main_topic")
+            or plan.get("main_topic")
             or (session.concepts or {}).get("main_topic")
             or "Course"
         ),
-        "learning_plan": session.learning_plan,
+        "learning_plan": enriched_plan,
+        "total_duration_minutes": total_minutes,
+        "estimated_time_hours": exact_hours,
+        "target_weeks": meta.get("target_weeks") or plan.get("target_weeks"),
         "knowledge_graph": session.knowledge_graph,
         "gap_analysis": session.gap_analysis,
         "concepts": session.concepts,
