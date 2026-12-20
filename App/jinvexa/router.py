@@ -385,6 +385,7 @@ async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_u
         watch_order = manifest.get("watch_order", []) if isinstance(manifest, dict) else []
         plan = s.learning_plan or {}
         audio_count = sum(1 for item in watch_order if item.get("audio_file"))
+        video_count = sum(1 for item in watch_order if item.get("video_file"))
         cover_file = meta.get("cover_image") or ""
         cover_image_url = f"/api/v1/jinvexa/media/images/{Path(cover_file).name}" if cover_file else None
         catalog.append({
@@ -403,6 +404,7 @@ async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_u
             "has_course": len(watch_order) > 0,
             "total_lessons": len(watch_order),
             "audio_lesson_count": audio_count,
+            "video_lesson_count": video_count,
             "cover_image_url": cover_image_url,
             "is_expired": bool(meta.get("is_expired", False)),
             "course_status": meta.get("course_status") or ("expired" if meta.get("is_expired") else "active"),
@@ -426,6 +428,7 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
             continue
         manifest = await _run_sync(backend.get_manifest, s.session_id)
         watch_order = manifest.get("watch_order", []) if isinstance(manifest, dict) else []
+        video_count = sum(1 for item in watch_order if item.get("video_file"))
         plan = s.learning_plan or {}
         concepts = s.concepts or {}
         meta = s.metadata if isinstance(s.metadata, dict) else {}
@@ -446,6 +449,7 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
             "has_plan": bool(s.learning_plan),
             "has_course": len(watch_order) > 0,
             "total_lessons": len(watch_order),
+            "video_lesson_count": video_count,
             "cover_image_url": cover_image_url,
             "is_expired": bool(meta.get("is_expired", False)),
             "course_status": meta.get("course_status") or ("expired" if meta.get("is_expired") else "active"),
@@ -522,6 +526,10 @@ async def get_course_curriculum(session_id: str, current_user: Dict[str, Any] = 
         enriched["index"] = idx
         audio_file = item.get("audio_file") or ""
         enriched["audio_url"] = f"/api/v1/jinvexa/media/audio/{Path(audio_file).name}" if audio_file else None
+        video_file = item.get("video_file") or ""
+        captions_file = item.get("captions_file") or ""
+        enriched["video_url"] = f"/api/v1/jinvexa/media/video/{Path(video_file).name}" if video_file else None
+        enriched["captions_url"] = f"/api/v1/jinvexa/media/captions/{Path(captions_file).name}" if captions_file else None
         lessons.append(enriched)
     return {
         "session_id": session_id,
@@ -586,6 +594,36 @@ async def stream_audio(filename: str, current_user: Dict[str, Any] = Depends(get
         content=resp.content,
         media_type=resp.headers.get("content-type", "audio/mpeg"),
         headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
+    )
+
+
+@router.get("/media/video/{filename:path}")
+async def stream_video(filename: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    files = _files_client()
+    resp = await _run_sync(files.fetch_file, "videos", filename)
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail="Video chapter not found")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="Failed to stream video from FILES")
+    return Response(
+        content=resp.content,
+        media_type="video/mp4",
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
+    )
+
+
+@router.get("/media/captions/{filename:path}")
+async def stream_captions(filename: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    files = _files_client()
+    resp = await _run_sync(files.fetch_file, "captions", filename)
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail="Video captions not found")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="Failed to stream captions from FILES")
+    return Response(
+        content=resp.content,
+        media_type="text/vtt; charset=utf-8",
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 

@@ -239,3 +239,33 @@ class RemoteTTSConnector:
         )
         resp.raise_for_status()
         return resp.json().get("file_path", "")
+
+
+class RemoteVideoConnector:
+    """Requests narrated chapter videos from the media-capable Connectors service."""
+
+    def __init__(self, product: str = "jinvexa", timeout: int = 900):
+        self.base_url = get_connectors_base_url(product)
+        self.timeout = timeout
+
+    async def render_chapter(
+        self,
+        session_id: str,
+        topic: str,
+        course_title: str,
+        lesson_text: str,
+        gender: str = "female",
+        audio_file: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        payload = {
+            "session_id": session_id,
+            "topic": topic,
+            "course_title": course_title,
+            "lesson_text": lesson_text,
+            "gender": gender,
+            "audio_file": audio_file,
+        }
+        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=10)) as client:
+            response = await client.post(f"{self.base_url}/video/render", json=payload)
+            response.raise_for_status()
+            return response.json()

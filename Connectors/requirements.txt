@@ -9,8 +9,9 @@ playwright
 beautifulsoup4
 lxml
 trafilatura
-PyMuPDF
+PyMuPDF<2
 python-docx
 readability-lxml
 markdownify
 edge-tts
+Pillow

@@ -29,7 +29,8 @@ class TeachingAgent(BaseAgent):
         llm_client: Any,
         memory_handler: Any,
         config: Optional[Dict] = None,
-        tts: Optional[Any] = None
+        tts: Optional[Any] = None,
+        video_generator: Optional[Any] = None,
     ):
         super().__init__("TeachingAgent", llm_client)
         
@@ -37,6 +38,7 @@ class TeachingAgent(BaseAgent):
         self.memory = memory_handler
         self.config = config or {}
         self.tts = tts or (TextToSpeech() if TextToSpeech else None)
+        self.video_generator = video_generator
         
         # Main output directory
         self.learn_files_dir = Path("/tmp/jinvexa_cache")
@@ -266,6 +268,29 @@ class TeachingAgent(BaseAgent):
                 task["phase_title"],
                 lesson_text
             )
+
+            video_file = None
+            captions_file = None
+            video_duration = None
+            video_status = "not_configured"
+            if self.video_generator:
+                try:
+                    video_result = await self.video_generator.render_chapter(
+                        session_id=task["session_id"],
+                        topic=task["topic"],
+                        course_title=task["main_topic"],
+                        lesson_text=lesson_text,
+                        gender=task.get("gender") or "female",
+                        audio_file=audio_file,
+                    )
+                    video_file = video_result.get("video_file")
+                    captions_file = video_result.get("captions_file")
+                    video_duration = video_result.get("duration_seconds")
+                    audio_file = video_result.get("audio_file") or audio_file
+                    video_status = "ready" if video_file else "failed"
+                except Exception as exc:
+                    video_status = "failed"
+                    print(f"Video generation failed for '{task['topic']}': {exc}")
             
             result = {
                 "success": True,
@@ -278,6 +303,10 @@ class TeachingAgent(BaseAgent):
                 "reason": task["reason"],
                 "text_file": text_file,
                 "audio_file": audio_file,
+                "video_file": video_file,
+                "captions_file": captions_file,
+                "video_duration_seconds": video_duration,
+                "video_status": video_status,
                 "lesson_text": lesson_text[:500] + "..." if len(lesson_text) > 500 else lesson_text
             }
             
@@ -442,6 +471,10 @@ Lesson:
                     "file_path": file_path,
                     "text_file": lesson.get("text_file", ""),
                     "audio_file": lesson.get("audio_file", ""),
+                    "video_file": lesson.get("video_file", ""),
+                    "captions_file": lesson.get("captions_file", ""),
+                    "video_duration_seconds": lesson.get("video_duration_seconds"),
+                    "video_status": lesson.get("video_status", "not_configured"),
                     "format_reason": lesson.get("reason", "")
                 })
         

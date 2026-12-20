@@ -1,6 +1,8 @@
 """Jinvexa backend & connectors router mounted at /jinvexa inside the Connectors container."""
 
 import os
+import asyncio
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -21,6 +23,7 @@ from Connectors.jinvexa.models.SessionMemory import SessionMemory
 from Connectors.jinvexa.models.UserProfile import UserProfile
 from Connectors.jinvexa.llm_client import get_llm_settings
 from Connectors.jinvexa.tts import TextToSpeech
+from Connectors.jinvexa.video_generator import render_chapter_video
 
 storage_cfg = vault_client.get_secret("jinvexa/storage")
 STORAGE_TYPE = storage_cfg.get("STORAGE_TYPE", "postgres")
@@ -45,6 +48,15 @@ class TTSRequest(BaseModel):
     text: str
     gender: str = "female"
     filename: str = "speech.mp3"
+
+
+class VideoRenderRequest(BaseModel):
+    session_id: str
+    topic: str
+    course_title: str
+    lesson_text: str
+    gender: str = "female"
+    audio_file: Optional[str] = None
 
 
 class ImageFetchRequest(BaseModel):
@@ -215,6 +227,61 @@ async def synthesize_tts(req: TTSRequest) -> Dict[str, Any]:
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+@router.post("/video/render")
+async def render_video_chapter(req: VideoRenderRequest) -> Dict[str, Any]:
+    """Create one narrated, captioned educational video and store it in FILES."""
+    script = req.lesson_text.strip()
+    if len(script) < 20:
+        raise HTTPException(status_code=400, detail="Lesson text is too short to create a video chapter")
+    if len(script) > 30000:
+        raise HTTPException(status_code=413, detail="Lesson text exceeds the video chapter limit")
+
+    safe_session = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in req.session_id)[:90] or "course"
+    safe_topic = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in req.topic)[:70] or "chapter"
+    digest = __import__("hashlib").sha256(f"{req.session_id}:{req.topic}:{script}".encode("utf-8")).hexdigest()[:12]
+    audio_path = (req.audio_file or "").removeprefix("jinvexa/audio/").lstrip("/")
+    audio_bytes = files_client.read_bytes("audio", audio_path) if audio_path else None
+    stored_audio = req.audio_file if audio_bytes else None
+    if not audio_bytes:
+        clean_script = re.sub(r"\s+", " ", re.sub(r"[*_`#]", "", script)).strip()[:5000]
+        if len(clean_script) < 10:
+            raise HTTPException(status_code=400, detail="Lesson has no usable narration text")
+        temp_audio = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                temp_audio = tmp.name
+            await tts_engine.speak_async(clean_script, req.gender, temp_audio)
+            audio_bytes = Path(temp_audio).read_bytes()
+            if not audio_bytes:
+                raise RuntimeError("Text-to-speech returned an empty audio file")
+            stored_audio = files_client.upload_bytes("audio", f"{safe_session}_{digest}.mp3", audio_bytes, "audio/mpeg")
+            memory_handler.save_audio_metadata(req.session_id, req.topic, stored_audio, req.gender)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Narration generation failed: {exc}") from exc
+        finally:
+            if temp_audio and os.path.exists(temp_audio):
+                os.remove(temp_audio)
+
+    try:
+        video_bytes, caption_bytes, duration = await asyncio.to_thread(
+            render_chapter_video, script, req.course_title, req.topic, audio_bytes
+        )
+        video_file = files_client.upload_bytes("videos", f"{safe_session}_{digest}.mp4", video_bytes, "video/mp4")
+        captions_file = files_client.upload_bytes("captions", f"{safe_session}_{digest}.vtt", caption_bytes, "text/vtt")
+        return {
+            "video_file": video_file,
+            "audio_file": stored_audio,
+            "captions_file": captions_file,
+            "duration_seconds": round(duration, 2),
+            "width": 1280,
+            "height": 720,
+            "fps": 24,
+            "codec": "h264",
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Video chapter render failed: {exc}") from exc
 
 
 @router.post("/images/fetch")

@@ -19,6 +19,7 @@ from Agents.jinvexa.remote_clients import (
     RemoteMemoryHandler,
     RemoteDataExtractor,
     RemoteTTSConnector,
+    RemoteVideoConnector,
 )
 from Agents.jinvexa.ConceptExtractionAgent import ConceptExtractionAgent
 from Agents.jinvexa.DependencyAgent import DependencyAgent
@@ -343,6 +344,7 @@ llm_client = MultiProviderLLMClient(config)
 memory = RemoteMemoryHandler(product="jinvexa")
 data_extractor = RemoteDataExtractor(product="jinvexa")
 tts_connector = RemoteTTSConnector(product="jinvexa")
+video_connector = RemoteVideoConnector(product="jinvexa")
 
 concept_extractor = ConceptExtractionAgent(llm_client)
 dependency_agent = DependencyAgent(llm_client)
@@ -361,6 +363,7 @@ teaching_agent = TeachingAgent(
     llm_client=llm_client,
     memory_handler=memory,
     tts=tts_connector,
+    video_generator=video_connector,
 )
 
 assignment_generator = AssignmentGeneratorAgent(
