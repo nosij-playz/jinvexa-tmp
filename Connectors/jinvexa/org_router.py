@@ -383,6 +383,14 @@ def risk_signals(org_id: str):
     return {"risk_signals": org_store.compute_risk_signals(org_id)}
 
 
+@router.get("/{org_id}/reports/members/{membership_id}")
+def member_report(org_id: str, membership_id: str):
+    rep = org_store.member_detailed_report(org_id, membership_id)
+    if not rep:
+        raise HTTPException(status_code=404, detail="Member not found")
+    return rep
+
+
 @router.get("/{org_id}/tokens")
 def list_tokens(org_id: str):
     return {"tokens": org_store.list_access_tokens(org_id)}

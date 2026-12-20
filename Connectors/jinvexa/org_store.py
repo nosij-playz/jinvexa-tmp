@@ -951,6 +951,99 @@ class OrgStore:
                 })
         return signals
 
+    def member_detailed_report(self, org_id: str, membership_id: str) -> Optional[Dict[str, Any]]:
+        """Return a complete per-candidate report: profile, groups, assignments, engagement, gaps & risk signals."""
+        self.ensure_tables()
+        member = self.get_member(org_id, membership_id)
+        if not member:
+            return None
+        uid = member["user_id"]
+        with postgres_db.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT g.id, g.name, g.audience_type
+                    FROM org_groups g
+                    JOIN org_group_members gm ON gm.group_id = g.id
+                    WHERE g.org_id=%s AND gm.membership_id=%s
+                    """,
+                    (org_id, membership_id),
+                )
+                groups = [dict(r) for r in cur.fetchall()]
+                cur.execute(
+                    "SELECT * FROM learning_events WHERE org_id=%s AND user_id=%s ORDER BY created_at DESC LIMIT 200",
+                    (org_id, uid),
+                )
+                events = [dict(r) for r in cur.fetchall()]
+
+        assignments = self.list_learner_assignments(org_id, uid, membership_id, member.get("category") or "")
+        total_seconds = sum(int(e.get("duration_seconds") or 0) for e in events)
+        login_count = sum(1 for e in events if e.get("event_type") == "login")
+        views = sum(1 for e in events if e.get("event_type") == "view")
+        completions = sum(1 for e in events if e.get("event_type") == "lesson_completed")
+        attempts = sum(1 for e in events if e.get("event_type") == "assessment_attempt")
+        tab_blurs = sum(1 for e in events if e.get("event_type") == "tab_blur")
+        ips = sorted({e.get("ip_address") for e in events if e.get("ip_address")})
+        devices = sorted({e.get("device_info") for e in events if e.get("device_info")})
+        active_days = sorted({str(e.get("created_at") or "")[:10] for e in events if e.get("created_at")})
+
+        # Expected vs actual engagement
+        expected_minutes = sum(float(a.get("duration_hours") or 4) * 60 for a in assignments)
+        actual_minutes = round(total_seconds / 60.0, 1)
+
+        # Explainable strengths, weaknesses & learning gaps
+        strengths: List[str] = []
+        weaknesses: List[str] = []
+        learning_gaps: List[str] = []
+        if completions >= 3:
+            strengths.append(f"Consistent lesson completion ({completions} completed).")
+        if len(active_days) >= 3:
+            strengths.append(f"Steady engagement across {len(active_days)} active days.")
+        if attempts >= 1 and tab_blurs <= 1:
+            strengths.append("Focused assessment session behaviour.")
+        if not strengths and (views > 0 or completions > 0):
+            strengths.append("Actively started assigned learning material.")
+
+        if assignments and completions == 0:
+            weaknesses.append("Assigned courses/training have not recorded any lesson completions yet.")
+        if expected_minutes > 0 and actual_minutes < (expected_minutes * 0.25):
+            weaknesses.append(f"Time spent ({actual_minutes}m) is well below expected ({round(expected_minutes)}m).")
+        if tab_blurs >= 5:
+            weaknesses.append(f"Frequent context switching ({tab_blurs} tab blur events).")
+
+        for a in assignments:
+            if a.get("is_expired"):
+                learning_gaps.append(f"Overdue/expired assignment: {a.get('title') or a.get('course_id')}")
+            elif completions == 0:
+                learning_gaps.append(f"Not yet completed: {a.get('title') or a.get('course_id')}")
+
+        all_signals = self.compute_risk_signals(org_id)
+        member_signals = [s for s in all_signals if s.get("user_id") == uid]
+
+        return {
+            "member": member,
+            "groups": groups,
+            "assignments": assignments,
+            "engagement": {
+                "total_events": len(events),
+                "login_count": login_count,
+                "content_views": views,
+                "lesson_completions": completions,
+                "assessment_attempts": attempts,
+                "tab_blur_events": tab_blurs,
+                "actual_minutes": actual_minutes,
+                "expected_minutes": round(expected_minutes, 1),
+                "active_days_count": len(active_days),
+                "distinct_ips": ips,
+                "distinct_devices": devices,
+            },
+            "strengths": strengths,
+            "weaknesses": weaknesses,
+            "learning_gaps": learning_gaps,
+            "risk_signals": member_signals,
+            "recent_events": events[:20],
+        }
+
     # ==================== ORG ACCESS TOKENS (PLATFORM ADMIN GATE) ====================
 
     def create_access_token(self, org_id: str, label: str, scopes: Optional[List[str]] = None,

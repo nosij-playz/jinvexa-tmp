@@ -184,7 +184,7 @@ class TokenReq(BaseModel):
 
 class CopilotReq(BaseModel):
     message: str = Field(..., min_length=1)
-    confirm_action: bool = False
+    confirm_action: Optional[Dict[str, Any]] = None
 
 
 # ==================== PUBLIC ONE-TIME SETUP & JOIN ====================
@@ -646,6 +646,22 @@ async def reports_risk_signals(user: Dict[str, Any] = Depends(get_any_admin_user
     return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/risk-signals", timeout=10)))
 
 
+@router.get("/reports/members/{membership_id}")
+async def report_member_detail(membership_id: str, user: Dict[str, Any] = Depends(get_any_admin_user)):
+    """Per-candidate detailed report (RBAC + sub-admin scope enforced)."""
+    org_id = _require_org_scope(user)
+    def _do():
+        if user.get("role") == "org_sub_admin":
+            sg = ",".join(user.get("scope_group_ids") or [])
+            allowed = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/members", params={"scope_groups": sg}, timeout=10)).get("members", [])
+            if not any(m.get("id") == membership_id for m in allowed):
+                raise HTTPException(status_code=403, detail="Candidate is outside your delegated scope")
+        rep = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/members/{membership_id}", timeout=10))
+        _audit(user, "candidate_report_viewed", org_id=org_id, resource_type="member_report", resource_id=membership_id)
+        return rep
+    return await run_in_threadpool(_do)
+
+
 @router.get("/reports/export")
 async def export_reports_csv(user: Dict[str, Any] = Depends(get_any_admin_user)):
     org_id = _require_org_scope(user)
@@ -698,47 +714,261 @@ async def list_audit_logs(limit: int = Query(default=100, ge=1, le=500), user: D
     return await run_in_threadpool(lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/audit-logs", params={"org_id": org_id, "limit": limit}, timeout=10)))
 
 
-# ==================== PERMISSION-AWARE AI COPILOT ====================
+# ==================== PERMISSION-AWARE AI COPILOT (FULL READ + ACTION PARITY) ====================
+
+DESTRUCTIVE_TOOLS = {"remove_member", "revoke_token", "revoke_invitation"}
+MAIN_ADMIN_ONLY_TOOLS = {"create_group", "create_invitation", "publish_course", "create_token", "remove_member", "revoke_token", "revoke_invitation"}
+
+
+def _execute_copilot_tool(org_id: str, user: Dict[str, Any], tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    role = user.get("role")
+    if role == "org_viewer":
+        raise HTTPException(status_code=403, detail="Read-only viewers cannot perform write actions")
+    if tool in MAIN_ADMIN_ONLY_TOOLS and role != "org_main_admin":
+        raise HTTPException(status_code=403, detail=f"Action '{tool}' requires Organisation Main Admin role")
+
+    if tool == "create_group":
+        res = _handle_resp(requests.post(
+            f"{CONNECTORS_ORG}/{org_id}/groups",
+            json={
+                "name": str(args.get("name") or "New Group").strip(),
+                "description": str(args.get("description") or "").strip(),
+                "audience_type": str(args.get("audience_type") or "employee").strip(),
+                "created_by": user.get("username", ""),
+            },
+            timeout=10,
+        ))
+        _audit(user, "group_created", org_id=org_id, resource_type="group", resource_id=res.get("id", ""), details=args, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Created group **{res.get('name')}** (ID: `{res.get('id')}`)."}
+
+    if tool == "add_member":
+        m_role = str(args.get("role") or "learner")
+        if role == "org_sub_admin" and m_role != "learner":
+            raise HTTPException(status_code=403, detail="Sub-admins can only add learners")
+        uname = str(args.get("username") or "").strip()
+        if not uname:
+            raise HTTPException(status_code=400, detail="username is required")
+        res = _handle_resp(requests.post(
+            f"{CONNECTORS_ORG}/{org_id}/members",
+            json={
+                "username": uname,
+                "password": str(args.get("password") or "Welcome@123"),
+                "full_name": str(args.get("full_name") or uname),
+                "email": str(args.get("email") or ""),
+                "role": m_role,
+                "category": str(args.get("category") or "employee"),
+                "department": str(args.get("department") or ""),
+            },
+            timeout=10,
+        ))
+        _audit(user, "member_added", org_id=org_id, resource_type="member", resource_id=res.get("id", ""), details={"username": uname, "role": m_role}, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Added member **{res.get('full_name') or uname}** (`{uname}`, role: `{m_role}`)."}
+
+    if tool == "remove_member":
+        mid = str(args.get("membership_id") or "").strip()
+        res = _handle_resp(requests.delete(f"{CONNECTORS_ORG}/{org_id}/members/{mid}", timeout=10))
+        _audit(user, "member_removed", org_id=org_id, resource_type="member", resource_id=mid, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Removed member `{mid}`."}
+
+    if tool == "create_invitation":
+        res = _handle_resp(requests.post(
+            f"{CONNECTORS_ORG}/{org_id}/invitations",
+            json={
+                "label": str(args.get("label") or "Team Invite"),
+                "group_id": args.get("group_id"),
+                "audience_type": str(args.get("audience_type") or "employee"),
+                "expires_days": int(args.get("expires_days") or 14),
+                "created_by": user.get("username", ""),
+            },
+            timeout=10,
+        ))
+        _audit(user, "invitation_created", org_id=org_id, resource_type="invitation", resource_id=res.get("id", ""), source="copilot")
+        return {"tool": tool, "result": res, "message": f"Created invitation **{res.get('label')}**. Join path: `/join/{res.get('token')}`"}
+
+    if tool == "revoke_invitation":
+        iid = str(args.get("invite_id") or "").strip()
+        res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/{org_id}/invitations/{iid}/revoke", timeout=10))
+        _audit(user, "invitation_revoked", org_id=org_id, resource_type="invitation", resource_id=iid, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Revoked invitation `{iid}`."}
+
+    if tool == "publish_course":
+        cid = str(args.get("course_id") or "").strip()
+        res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/{org_id}/courses/{cid}/publish", timeout=10))
+        _audit(user, "org_course_published", org_id=org_id, resource_type="org_course", resource_id=cid, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Published course **{res.get('title')}**."}
+
+    if tool == "assign_course":
+        res = _handle_resp(requests.post(
+            f"{CONNECTORS_ORG}/{org_id}/assignments",
+            json={
+                "course_id": str(args.get("course_id") or "").strip(),
+                "target_type": str(args.get("target_type") or "category"),
+                "target_value": str(args.get("target_value") or "employee"),
+                "mandatory": bool(args.get("mandatory", True)),
+                "assigned_by": user.get("username", ""),
+            },
+            timeout=10,
+        ))
+        _audit(user, "org_course_assigned", org_id=org_id, resource_type="assignment", resource_id=res.get("id", ""), details=args, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Assigned course `{args.get('course_id')}` to `{args.get('target_type')}: {args.get('target_value')}`."}
+
+    if tool == "create_token":
+        res = _handle_resp(requests.post(
+            f"{CONNECTORS_ORG}/{org_id}/tokens",
+            json={
+                "label": str(args.get("label") or "Copilot Access Token"),
+                "scopes": args.get("scopes") or ["read:all"],
+                "expires_hours": int(args.get("expires_hours") or 24),
+                "created_by": user.get("username", ""),
+            },
+            timeout=10,
+        ))
+        _audit(user, "org_access_token_created", org_id=org_id, resource_type="access_token", resource_id=res.get("id", ""), source="copilot")
+        return {"tool": tool, "result": res, "message": f"Created access token **{res.get('label')}** (copy once): `{res.get('token')}`"}
+
+    if tool == "revoke_token":
+        tid = str(args.get("token_id") or "").strip()
+        res = _handle_resp(requests.post(f"{CONNECTORS_ORG}/{org_id}/tokens/{tid}/revoke", timeout=10))
+        _audit(user, "org_access_token_revoked", org_id=org_id, resource_type="access_token", resource_id=tid, source="copilot")
+        return {"tool": tool, "result": res, "message": f"Revoked access token `{tid}`."}
+
+    raise HTTPException(status_code=400, detail=f"Unsupported copilot tool: {tool}")
+
+
+def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+    raw = (text or "").strip()
+    if "```" in raw:
+        parts = raw.split("```")
+        for p in parts:
+            cand = p.strip()
+            if cand.startswith("json"):
+                cand = cand[4:].strip()
+            if cand.startswith("{") and cand.endswith("}"):
+                raw = cand
+                break
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start != -1 and end > start:
+            try:
+                obj = json.loads(raw[start : end + 1])
+                return obj if isinstance(obj, dict) else None
+            except Exception:
+                return None
+    return None
+
 
 @router.post("/copilot/chat")
 async def org_copilot_chat(req: CopilotReq, user: Dict[str, Any] = Depends(get_any_admin_user)):
-    """Grounded, permission-aware Org Admin Copilot with identical RBAC + audit logging."""
+    """Grounded, permission-aware Org Admin Copilot with full dashboard read + tool-calling parity."""
     org_id = _require_org_scope(user)
+
+    # 1. If user is explicitly confirming a previously proposed destructive action
+    if req.confirm_action and isinstance(req.confirm_action, dict):
+        tool = str(req.confirm_action.get("tool") or "")
+        args = req.confirm_action.get("args") or {}
+        exec_res = await run_in_threadpool(_execute_copilot_tool, org_id, user, tool, args)
+        return {"answer": exec_res["message"], "action_executed": exec_res, "role": user.get("role"), "org_id": org_id, "sources": []}
+
+    # 2. Gather FULL live dashboard context (respecting sub-admin scope!)
     def _gather_context():
         ov = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/overview", timeout=10))
-        groups = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/groups", timeout=10)).get("groups", [])
+        params = {}
+        if user.get("role") == "org_sub_admin":
+            params["scope_groups"] = ",".join(user.get("scope_group_ids") or [])
+        members = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/members", params=params, timeout=10)).get("members", [])
+        groups = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/groups", params=params, timeout=10)).get("groups", [])
+        docs = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/documents", timeout=10)).get("documents", [])
         courses = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/courses", timeout=10)).get("courses", [])
+        assigns = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/assignments", timeout=10)).get("assignments", [])
         signals = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/reports/risk-signals", timeout=10)).get("risk_signals", [])
+        invites = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/invitations", timeout=10)).get("invitations", []) if user.get("role") == "org_main_admin" else []
+        tokens = _handle_resp(requests.get(f"{CONNECTORS_ORG}/{org_id}/tokens", timeout=10)).get("tokens", []) if user.get("role") == "org_main_admin" else []
+        audits = _handle_resp(requests.get(f"{CONNECTORS_ORG}/audit-logs", params={"org_id": org_id, "limit": 10}, timeout=10)).get("audit_logs", [])
         qr = requests.post(f"{VECTORS_BASE}/org/query", json={"org_id": org_id, "question": req.message, "top_k": 3}, timeout=20)
         excerpts = qr.json().get("results", []) if qr.status_code == 200 else []
-        return ov, groups, courses, signals, excerpts
+        return ov, members, groups, docs, courses, assigns, signals, invites, tokens, audits, excerpts
 
-    ov, groups, courses, signals, excerpts = await run_in_threadpool(_gather_context)
+    ov, members, groups, docs, courses, assigns, signals, invites, tokens, audits, excerpts = await run_in_threadpool(_gather_context)
+
+    members_line = ", ".join(f"{m.get('id')}:{m.get('username')}({m.get('role')}/{m.get('category')})" for m in members[:20]) or "None"
+    groups_line = ", ".join(f"{g.get('id')}:{g.get('name')}({g.get('member_count')})" for g in groups[:15]) or "None"
+    docs_line = ", ".join(f"{d.get('id')}:{d.get('title')}({d.get('course_type')})" for d in docs[:15]) or "None"
+    courses_line = ", ".join(f"{c.get('id')}:{c.get('title')}({c.get('course_type')}/{c.get('status')})" for c in courses[:15]) or "None"
+    assign_line = ", ".join(f"{a.get('course_title')}->{a.get('target_type')}:{a.get('target_value')}" for a in assigns[:15]) or "None"
+    invites_line = ", ".join(f"{i.get('id')}:{i.get('label')}({i.get('status')})" for i in invites[:10]) or "None"
+    tokens_line = ", ".join(f"{t.get('id')}:{t.get('label')}({'revoked' if t.get('revoked') else 'active'})" for t in tokens[:10]) or "None"
     ctx_docs = "\n".join(f"- [{e.get('title')}] {e.get('text', '')[:200]}" for e in excerpts) or "None"
-    course_summary = ", ".join(
-        f"{c.get('title')} ({c.get('course_type')}/{c.get('status')})" for c in courses[:10]
-    ) or "None"
-    prompt = (
-        f"You are the Jinvexa Organisation Copilot assisting '{user.get('username')}' (role: {user.get('role')}).\n"
-        f"Answer STRICTLY from this organisation's live data below. Do NOT mention internal database/infrastructure details.\n"
-        f"If the user requests a destructive action (delete member, revoke token, suspend org), instruct them to confirm explicitly.\n\n"
-        f"LIVE ORG METRICS: learners={ov.get('learners')}, sub_admins={ov.get('sub_admins')}, "
-        f"courses={ov.get('courses_total')}, published={ov.get('courses_published')}, "
-        f"assignments={ov.get('active_assignments')}, time_minutes={ov.get('total_time_minutes')}, completions={ov.get('lesson_completions')}\n"
-        f"GROUPS ({len(groups)}): {', '.join(g.get('name', '') for g in groups[:10]) or 'None'}\n"
-        f"COURSES ({len(courses)}): {course_summary}\n"
-        f"RISK SIGNALS ({len(signals)}): {json.dumps(signals[:5])}\n"
-        f"MATCHING ORG DOC EXCERPTS:\n{ctx_docs}\n\n"
-        f"ADMIN QUESTION: {req.message}"
+
+    planner_prompt = (
+        f"You are the Jinvexa Organisation Copilot for '{user.get('username')}' (role: {user.get('role')}).\n"
+        f"Decide if the admin is asking a QUESTION (informational) or requesting an ACTION (tool call).\n"
+        f"Available tools:\n"
+        f"- create_group: {{\"name\": str, \"audience_type\": str}}\n"
+        f"- add_member: {{\"username\": str, \"full_name\": str, \"role\": \"learner|org_sub_admin\", \"category\": str, \"email\": str, \"department\": str}}\n"
+        f"- remove_member: {{\"membership_id\": str}}  (DESTRUCTIVE)\n"
+        f"- create_invitation: {{\"label\": str, \"group_id\": str|null, \"audience_type\": str, \"expires_days\": int}}\n"
+        f"- revoke_invitation: {{\"invite_id\": str}}  (DESTRUCTIVE)\n"
+        f"- publish_course: {{\"course_id\": str}}\n"
+        f"- assign_course: {{\"course_id\": str, \"target_type\": \"category|group|member\", \"target_value\": str}}\n"
+        f"- create_token: {{\"label\": str, \"expires_hours\": int}}\n"
+        f"- revoke_token: {{\"token_id\": str}}  (DESTRUCTIVE)\n\n"
+        f"IF the admin asks to perform ONE of these actions, reply ONLY with valid JSON:\n"
+        f"{{\"tool\": \"<tool_name>\", \"args\": {{...}}, \"summary\": \"<short description>\"}}\n\n"
+        f"OTHERWISE reply normally in concise Markdown using ONLY the live data below:\n"
+        f"OVERVIEW: learners={ov.get('learners')}, sub_admins={ov.get('sub_admins')}, courses={ov.get('courses_total')}, published={ov.get('courses_published')}, assignments={ov.get('active_assignments')}, time_minutes={ov.get('total_time_minutes')}, completions={ov.get('lesson_completions')}\n"
+        f"MEMBERS: {members_line}\n"
+        f"GROUPS: {groups_line}\n"
+        f"DOCUMENTS: {docs_line}\n"
+        f"COURSES: {courses_line}\n"
+        f"ASSIGNMENTS: {assign_line}\n"
+        f"INVITATIONS: {invites_line}\n"
+        f"ACCESS TOKENS: {tokens_line}\n"
+        f"RISK SIGNALS: {json.dumps(signals[:8])}\n"
+        f"RECENT AUDIT LOGS: {json.dumps([{'action': a.get('action'), 'actor': a.get('actor_name'), 'source': a.get('source')} for a in audits[:8]])}\n"
+        f"ORG DOC EXCERPTS:\n{ctx_docs}\n\n"
+        f"ADMIN MESSAGE: {req.message}"
     )
+
     agents = AgentsClient(product="jinvexa")
-    res = await agents.mentoring_chat(user_id=user["user_id"], message=prompt, mode="general", session_id=None, conversation_id=None)
-    answer = res.get("response") or "No response generated."
+    res = await agents.mentoring_chat(user_id=user["user_id"], message=planner_prompt, mode="general", session_id=None, conversation_id=None)
+    raw_reply = res.get("response") or "No response generated."
+
+    # Check if the LLM returned a tool call JSON
+    parsed = _extract_json_object(raw_reply)
+    if parsed and isinstance(parsed.get("tool"), str) and isinstance(parsed.get("args"), dict):
+        tool = parsed["tool"]
+        args = parsed["args"]
+        if tool in DESTRUCTIVE_TOOLS:
+            summary = parsed.get("summary") or f"Execute {tool} with {json.dumps(args)}"
+            return {
+                "answer": f"Please confirm before I perform this action: **{summary}**",
+                "pending_action": {"tool": tool, "args": args, "summary": summary},
+                "role": user.get("role"),
+                "org_id": org_id,
+                "sources": [],
+            }
+        try:
+            exec_res = await run_in_threadpool(_execute_copilot_tool, org_id, user, tool, args)
+            return {
+                "answer": exec_res["message"],
+                "action_executed": exec_res,
+                "role": user.get("role"),
+                "org_id": org_id,
+                "sources": [],
+            }
+        except HTTPException as exc:
+            await run_in_threadpool(lambda: _audit(user, "copilot_action_blocked", org_id=org_id, resource_type="copilot", details={"tool": tool, "reason": exc.detail}, source="copilot"))
+            return {"answer": f"Blocked: {exc.detail}", "role": user.get("role"), "org_id": org_id, "sources": []}
+
     await run_in_threadpool(lambda: _audit(
         user, "copilot_query", org_id=org_id, resource_type="copilot", details={"question": req.message[:160]}, source="copilot"
     ))
     return {
-        "answer": answer,
+        "answer": raw_reply,
         "role": user.get("role"),
         "org_id": org_id,
         "sources": [{"title": e.get("title"), "score": e.get("score"), "excerpt": (e.get("text") or "")[:200]} for e in excerpts],
