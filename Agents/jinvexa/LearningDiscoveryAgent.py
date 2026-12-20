@@ -828,6 +828,14 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         if len(roadmap) == 1 and roadmap[0].get("title") in ["📖 Core Concepts", "📖 Advanced Core Concepts"]:
             roadmap[0]["title"] = f"📖 Getting Started with {main_topic}"
         
+        # Keep generated roadmaps focused (max 5 phases, max 3 topics per phase)
+        if len(roadmap) > 5:
+            roadmap = roadmap[:4] + [roadmap[-1]]
+            for idx, phase in enumerate(roadmap, start=1):
+                phase["phase_number"] = idx
+                if len(phase.get("topics", [])) > 3:
+                    phase["topics"] = phase["topics"][:3]
+
         return roadmap
     
     async def _generate_projects_with_data(self, main_topic: str, gap_analysis: Dict) -> List[Dict]:
@@ -1518,6 +1526,14 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
                 "difficulty": "advanced"
             })
         
+        # Keep generated roadmaps focused (max 5 phases, max 3 topics per phase)
+        if len(roadmap) > 5:
+            roadmap = roadmap[:4] + [roadmap[-1]]
+            for idx, phase in enumerate(roadmap, start=1):
+                phase["phase_number"] = idx
+                if len(phase.get("topics", [])) > 3:
+                    phase["topics"] = phase["topics"][:3]
+
         return roadmap
     
     async def _generate_projects(self, session_id: str, concepts: Dict, gap_analysis: Dict) -> List[Dict]:
@@ -1659,6 +1675,14 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         knowledge_graph = await self._build_knowledge_graph(concepts)
         self.sessions[session_id]["knowledge_graph"] = knowledge_graph
         self.log_reasoning("Knowledge graph ready", f"Created {len(knowledge_graph.nodes) if knowledge_graph else 0} nodes with dependencies", "success")
+
+        # Persist concepts & knowledge graph immediately so the UI displays the live Prerequisite Graph during Q&A
+        if self.memory:
+            mem_session = self.memory.get_session(session_id)
+            if mem_session:
+                mem_session.concepts = concepts
+                mem_session.knowledge_graph = knowledge_graph.to_dict() if hasattr(knowledge_graph, "to_dict") else knowledge_graph
+                self.memory.update_session(mem_session)
         
         # Create intro
         main_topic = concepts.get("main_topic", "this topic")
@@ -1748,6 +1772,14 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
         knowledge_graph = await self._build_knowledge_graph(concepts)
         self.sessions[session_id]["knowledge_graph"] = knowledge_graph
         self.log_reasoning("Knowledge graph ready", f"Created {len(knowledge_graph.nodes) if knowledge_graph else 0} nodes with dependencies", "success")
+
+        # Persist concepts & knowledge graph immediately so the UI displays the live Prerequisite Graph during Q&A
+        if self.memory:
+            mem_session = self.memory.get_session(session_id)
+            if mem_session:
+                mem_session.concepts = concepts
+                mem_session.knowledge_graph = knowledge_graph.to_dict() if hasattr(knowledge_graph, "to_dict") else knowledge_graph
+                self.memory.update_session(mem_session)
         
         # Generate dynamic questions using LLM (based on the extracted content)
         self.log_reasoning("Generating personalized questions...", "Creating questions based on extracted content", "thinking")
@@ -2075,10 +2107,15 @@ Let me ask you a few questions to help me build the perfect curriculum for you.
             session["learning_plan"] = plan
             session["conversation_complete"] = True
             
-            # Save to memory
+            # Save to memory (including concepts & knowledge_graph!)
             if self.memory:
                 mem_session = self.memory.get_session(session_id)
                 if mem_session:
+                    mem_session.concepts = concepts or mem_session.concepts
+                    mem_session.knowledge_graph = (
+                        knowledge_graph.to_dict() if hasattr(knowledge_graph, "to_dict")
+                        else (knowledge_graph or mem_session.knowledge_graph)
+                    )
                     mem_session.learning_plan = plan.to_dict() if plan else None
                     mem_session.user_profile = profile.to_dict()
                     mem_session.gap_analysis = gap_analysis

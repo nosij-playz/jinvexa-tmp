@@ -21,6 +21,7 @@ class Config:
         self.PROVIDERS: Dict[str, Dict] = raw.get("providers", {})
         self.AVAILABLE_MODELS: Dict[str, Dict] = raw.get("models", {})
         self.VISION_MODELS: List[str] = raw.get("vision_models", [])
+        self.ROUTING: Dict = raw.get("routing", {})
 
         self.default_provider = raw.get("default_provider", "nvidia")
         self.backup_provider = raw.get("backup_provider", "groq")
@@ -99,3 +100,22 @@ class Config:
 
     def get_text_models(self) -> List[str]:
         return [m for m in self.AVAILABLE_MODELS if m not in self.VISION_MODELS]
+
+    def get_routing_config(self) -> Dict:
+        return dict(self.ROUTING)
+
+    def get_text_chain(self) -> List[str]:
+        chain = [m for m in self.ROUTING.get("text_chain", []) if m in self.AVAILABLE_MODELS]
+        if not chain:
+            chain = self.get_text_models()
+        return chain
+
+    def get_model_limits(self, model_name: str) -> Dict[str, int]:
+        meta = self.AVAILABLE_MODELS.get(model_name, {})
+        return {
+            "rpm_limit": int(meta.get("rpm_limit", 20)),
+            "tpm_limit": int(meta.get("tpm_limit", 8000)),
+        }
+
+    def get_model_role(self, model_name: str) -> str:
+        return self.AVAILABLE_MODELS.get(model_name, {}).get("role", "backup")

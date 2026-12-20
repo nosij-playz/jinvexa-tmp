@@ -129,6 +129,11 @@ class BackendClient:
         r.raise_for_status()
         return SessionMemory.from_dict(r.json()["session"])
 
+    def delete_session(self, session_id: str) -> bool:
+        r = requests.delete(f"{self.base_url}/sessions/{session_id}", timeout=self.timeout)
+        r.raise_for_status()
+        return True
+
     def get_manifest(self, session_id: str) -> dict:
         r = requests.get(f"{self.base_url}/files/manifests/{session_id}", timeout=self.timeout)
         r.raise_for_status()

@@ -93,10 +93,12 @@ class TeachingAgent(BaseAgent):
     
     async def generate_course_from_session(
         self,
-        session_id: str
+        session_id: str,
+        max_phases: int = 5,
+        max_lessons: int = 8,
     ) -> Dict[str, Any]:
         """
-        Generate a complete course with multithreading.
+        Generate a complete course with bounded concurrency.
         LLM decides format for each topic.
         """
         # Get session data
@@ -117,8 +119,12 @@ class TeachingAgent(BaseAgent):
         
         if not roadmap:
             return {"error": "No roadmap found in learning plan"}
+
+        # Keep course generation focused and reliable within HTTP & free-tier budgets
+        if max_phases > 0 and len(roadmap) > max_phases:
+            roadmap = roadmap[:max_phases]
         
-        self.log_reasoning("Session loaded", f"Course: {main_topic} with {len(roadmap)} phases", "success")
+        self.log_reasoning("Session loaded", f"Course: {main_topic} with {len(roadmap)} phases (capped max_lessons={max_lessons})", "success")
         
         # Get user profile
         user_profile = None
@@ -130,16 +136,20 @@ class TeachingAgent(BaseAgent):
         format_decisions = await self._decide_formats(roadmap, main_topic, user_profile)
         self.log_reasoning("Format decisions made", f"{len(format_decisions)} topics analyzed", "success")
         
-        # Prepare all lesson tasks
+        # Prepare lesson tasks (capped by max_lessons)
         lesson_tasks = []
         lesson_counter = 0
         
         for phase in roadmap:
+            if max_lessons > 0 and lesson_counter >= max_lessons:
+                break
             phase_number = phase.get("phase_number", 0)
             phase_title = phase.get("title", f"Phase {phase_number}")
             topics = phase.get("topics", [])
             
             for topic in topics:
+                if max_lessons > 0 and lesson_counter >= max_lessons:
+                    break
                 if not topic or topic.strip() == "":
                     continue
                 
@@ -159,13 +169,18 @@ class TeachingAgent(BaseAgent):
                     "session_id": session_id
                 })
         
-        # Generate lessons in parallel using multithreading
-        self.log_reasoning("Generating lessons...", f"Using {self.executor._max_workers} parallel threads for {len(lesson_tasks)} lessons", "thinking")
-        print(f"\n🚀 Generating {len(lesson_tasks)} lessons in parallel...")
+        # Generate lessons with bounded concurrency to respect free-tier LLM & TTS limits
+        sem = asyncio.Semaphore(3)
+
+        async def _bounded_generate(task: Dict) -> Dict:
+            async with sem:
+                return await self._generate_lesson_async(task)
+
+        self.log_reasoning("Generating lessons...", f"Generating {len(lesson_tasks)} lessons with concurrency=3", "thinking")
+        print(f"\n🚀 Generating {len(lesson_tasks)} lessons (concurrency=3)...")
         
-        # Run tasks in parallel
         results = await asyncio.gather(*[
-            self._generate_lesson_async(task) for task in lesson_tasks
+            _bounded_generate(task) for task in lesson_tasks
         ])
         
         # Collect results
@@ -475,9 +490,11 @@ Course: {main_topic}
 User Level: {user_level}{user_goals}
 
 For each topic, choose ONE of these formats:
-- "text" - Best for self-paced reading, reference material, code-heavy content
-- "female_voice" - Best for warm, engaging explanations, beginner-friendly topics
-- "male_voice" - Best for technical, professional, or advanced topics
+- "text" - Best for reference material, code-heavy content
+- "female_voice" - Best for warm, engaging explanations, beginner-friendly topics, core concepts (generates reading + Edge-TTS MP3 audio)
+- "male_voice" - Best for technical walkthroughs, architecture, or advanced topics (generates reading + Edge-TTS MP3 audio)
+
+IMPORTANT: Include a balanced Coursera-style mix — approximately HALF of the topics should use "female_voice" or "male_voice" so the learner gets narrated audio lessons alongside readings.
 
 Topics:
 {json.dumps(topic_list, indent=2)}
@@ -489,17 +506,31 @@ Return a JSON array where each object has:
 - reason: brief explanation of why this format is best
 """
         
+        decisions: List[Dict] = []
         try:
             response = await self.llm_client.complete(prompt)
             json_match = re.search(r'\[.*\]', response, re.DOTALL)
             if json_match:
-                decisions = json.loads(json_match.group())
-                if isinstance(decisions, list) and len(decisions) > 0:
-                    return decisions
+                parsed = json.loads(json_match.group())
+                if isinstance(parsed, list) and len(parsed) > 0:
+                    decisions = parsed
         except Exception as e:
             self.logger.error(f"Format decision LLM error: {e}")
-        
-        return self._fallback_format_decisions(topic_list)
+
+        if not decisions:
+            decisions = self._fallback_format_decisions(topic_list)
+
+        # Guarantee every course has real Edge-TTS .mp3 audio lessons (never 100% text-only)
+        audio_count = sum(
+            1 for d in decisions if d.get("output_format") in ("female_voice", "male_voice")
+        )
+        if audio_count == 0 and decisions:
+            for idx, d in enumerate(decisions):
+                if idx % 2 == 0:
+                    d["output_format"] = "female_voice" if (idx // 2) % 2 == 0 else "male_voice"
+                    d["reason"] = "Paired with Edge-TTS audio narration for multi-modal learning"
+
+        return decisions
     
     def _fallback_format_decisions(self, topic_list: List[Dict]) -> List[Dict]:
         """Fallback format decisions based on topic characteristics."""
@@ -613,8 +644,23 @@ Continue to the next lesson.
         self.memory.save_audio_metadata(session_id, topic, audio_file, gender)
     
     def _save_course_metadata(self, session_id: str, course_content: Dict):
-        """Save course metadata. Delegates to MemoryHandler."""
+        """Save course metadata (and fetch royalty-free cover image into FILES during generation)."""
         self.memory.save_course_metadata(session_id, course_content)
+        cover_image = ""
+        try:
+            import requests
+            r = requests.post(
+                "http://connectors:8002/jinvexa/images/fetch",
+                json={
+                    "topic": course_content.get("main_topic", "Learning Course"),
+                    "filename": f"cover_{session_id}",
+                },
+                timeout=20,
+            )
+            if r.status_code == 200:
+                cover_image = r.json().get("file_path", "")
+        except Exception as exc:
+            self.logger.warning("Cover image fetch skipped for %s: %s", session_id, exc)
         
         if self.memory:
             session = self.memory.get_session(session_id)
@@ -622,6 +668,8 @@ Continue to the next lesson.
                 if not session.metadata:
                     session.metadata = {}
                 session.metadata["course_generated"] = True
+                if cover_image:
+                    session.metadata["cover_image"] = cover_image
                 session.metadata["course_generated_at"] = datetime.now().isoformat()
                 session.metadata["total_lessons"] = course_content.get("total_lessons", 0)
                 session.metadata["manifest"] = course_content.get("manifest", [])

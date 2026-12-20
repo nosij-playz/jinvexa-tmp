@@ -50,7 +50,7 @@ def health():
     return {"status": "ok", "service": "FILES", "data_root": str(DATA_ROOT), "products": products}
 
 
-@app.post("/files/{product}/{category}/upload")
+@app.post("/files/{product}/{category:path}/upload")
 async def upload_binary(product: str, category: str, file: UploadFile = File(...), custom_name: Optional[str] = None):
     target_dir = _safe_path(product, category)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -62,7 +62,7 @@ async def upload_binary(product: str, category: str, file: UploadFile = File(...
     return {"path": rel, "filename": name, "size": len(data)}
 
 
-@app.post("/files/{product}/{category}/text")
+@app.post("/files/{product}/{category:path}/text")
 def write_text(product: str, category: str, req: TextWriteRequest):
     dest = _safe_path(product, category, req.filename)
     dest.parent.mkdir(parents=True, exist_ok=True)

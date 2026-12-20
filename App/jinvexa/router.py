@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 import requests
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -18,7 +18,16 @@ from App.jinvexa.clients import (
     FilesProxyClient,
     UserProfile,
 )
-from App.jinvexa.security import create_access_token, get_current_user
+from App.jinvexa.graphs_client import graphs_client
+from App.jinvexa.security import (
+    create_access_token,
+    get_admin_user,
+    get_current_user,
+    verify_platform_admin,
+)
+
+CONNECTORS_BASE = "http://connectors:8002/jinvexa"
+VECTORS_BASE = "http://vectors:8004/jinvexa"
 
 router = APIRouter(prefix="/api/v1/jinvexa", tags=["jinvexa"])
 
@@ -77,10 +86,20 @@ async def _run_async(coro):
         raise _translate_upstream_error(exc) from exc
 
 
-def _require_owned_session(backend: BackendClient, session_id: str, user_id: str):
+def _require_owned_session(
+    backend: BackendClient,
+    session_id: str,
+    user_id: str,
+    allow_catalog: bool = False,
+):
     session = backend.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+    is_catalog = session_id.startswith("catalog_") or bool(
+        isinstance(session.metadata, dict) and session.metadata.get("is_free_catalog")
+    )
+    if allow_catalog and is_catalog:
+        return session
     if str(session.user_id) != str(user_id):
         raise HTTPException(status_code=403, detail="Access denied for this session")
     return session
@@ -315,6 +334,51 @@ async def get_session_detail(session_id: str, current_user: Dict[str, Any] = Dep
 
 # ==================== COURSES, CLASSROOM & MEDIA ====================
 
+@router.get("/catalog")
+async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Return shared Free-to-Start Coursera-style catalog courses available to all learners."""
+    backend = _backend_client()
+    # Catalog courses are owned by system/admin user_id="1" with session_id prefix "catalog_"
+    sessions = await _run_sync(backend.get_user_sessions, "1", 200)
+    catalog: List[Dict[str, Any]] = []
+    for s in sessions:
+        meta = s.metadata if isinstance(s.metadata, dict) else {}
+        if not (s.session_id.startswith("catalog_") or meta.get("is_free_catalog")):
+            continue
+        manifest = await _run_sync(backend.get_manifest, s.session_id)
+        watch_order = manifest.get("watch_order", []) if isinstance(manifest, dict) else []
+        plan = s.learning_plan or {}
+        audio_count = sum(1 for item in watch_order if item.get("audio_file"))
+        cover_file = meta.get("cover_image") or ""
+        cover_image_url = f"/api/v1/jinvexa/media/images/{Path(cover_file).name}" if cover_file else None
+        catalog.append({
+            "session_id": s.session_id,
+            "course_slug": meta.get("course_slug") or s.session_id.replace("catalog_", "", 1),
+            "mode": s.mode,
+            "main_topic": manifest.get("main_topic") or plan.get("main_topic") or "Untitled Course",
+            "category": meta.get("category", "General"),
+            "level": meta.get("level", "beginner"),
+            "tags": meta.get("tags", []),
+            "is_free_catalog": True,
+            "goal": plan.get("goal", ""),
+            "estimated_time_hours": plan.get("estimated_time_hours", 0),
+            "phase_count": len(plan.get("roadmap", [])),
+            "has_plan": True,
+            "has_course": len(watch_order) > 0,
+            "total_lessons": len(watch_order),
+            "audio_lesson_count": audio_count,
+            "cover_image_url": cover_image_url,
+            "is_expired": bool(meta.get("is_expired", False)),
+            "course_status": meta.get("course_status") or ("expired" if meta.get("is_expired") else "active"),
+            "expired_date": meta.get("expired_date"),
+            "curated_id": meta.get("curated_id"),
+            "quality_check": meta.get("quality_check"),
+            "created_at": s.created_at,
+            "last_accessed": s.last_accessed,
+        })
+    return {"courses": catalog}
+
+
 @router.get("/courses")
 async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user)):
     backend = _backend_client()
@@ -322,10 +386,15 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
     sessions = await _run_sync(backend.get_user_sessions, uid, 50)
     courses: List[Dict[str, Any]] = []
     for s in sessions:
+        if s.session_id.startswith("catalog_") or (isinstance(s.metadata, dict) and s.metadata.get("is_free_catalog")):
+            continue
         manifest = await _run_sync(backend.get_manifest, s.session_id)
         watch_order = manifest.get("watch_order", []) if isinstance(manifest, dict) else []
         plan = s.learning_plan or {}
         concepts = s.concepts or {}
+        meta = s.metadata if isinstance(s.metadata, dict) else {}
+        cover_file = meta.get("cover_image") or ""
+        cover_image_url = f"/api/v1/jinvexa/media/images/{Path(cover_file).name}" if cover_file else None
         courses.append({
             "session_id": s.session_id,
             "mode": s.mode,
@@ -341,6 +410,12 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
             "has_plan": bool(s.learning_plan),
             "has_course": len(watch_order) > 0,
             "total_lessons": len(watch_order),
+            "cover_image_url": cover_image_url,
+            "is_expired": bool(meta.get("is_expired", False)),
+            "course_status": meta.get("course_status") or ("expired" if meta.get("is_expired") else "active"),
+            "expired_date": meta.get("expired_date"),
+            "curated_id": meta.get("curated_id"),
+            "quality_check": meta.get("quality_check"),
             "created_at": s.created_at,
             "last_accessed": s.last_accessed,
         })
@@ -351,8 +426,32 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
 async def generate_course(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     backend = _backend_client()
     agents = _agents_client()
-    await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
-    return await _run_async(agents.generate_course(session_id))
+    session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
+    result = await _run_async(agents.generate_course(session_id))
+    # Trigger Airflow DAG 3 (course_quality_check) + DAG 4 (course_image_pipeline)
+    meta = session.metadata if isinstance(session.metadata, dict) else {}
+    dag_trigger = await _run_sync(
+        graphs_client.trigger_dag,
+        "course_quality_check",
+        {
+            "session_id": session_id,
+            "curated_id": meta.get("curated_id"),
+            "triggered_by": f"course_generate:{current_user['user_id']}",
+        },
+    )
+    img_dag_trigger = await _run_sync(
+        graphs_client.trigger_dag,
+        "course_image_pipeline",
+        {
+            "session_id": session_id,
+            "topic": (session.learning_plan or {}).get("main_topic"),
+            "triggered_by": f"course_generate:{current_user['user_id']}",
+        },
+    )
+    if isinstance(result, dict):
+        result["quality_check_dag"] = dag_trigger
+        result["image_pipeline_dag"] = img_dag_trigger
+    return result
 
 
 @router.get("/courses/{session_id}/status")
@@ -363,10 +462,23 @@ async def get_course_status(session_id: str, current_user: Dict[str, Any] = Depe
     return await _run_async(agents.get_teaching_status(session_id))
 
 
+@router.delete("/courses/{session_id}")
+async def delete_course(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Delete a learner's own AI-generated course/session (blocks deleting shared catalog courses)."""
+    backend = _backend_client()
+    session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"], False)
+    if session.session_id.startswith("catalog_") or (
+        isinstance(session.metadata, dict) and session.metadata.get("is_free_catalog")
+    ):
+        raise HTTPException(status_code=403, detail="Shared catalog courses cannot be deleted")
+    await _run_sync(backend.delete_session, session_id)
+    return {"status": "deleted", "session_id": session_id}
+
+
 @router.get("/courses/{session_id}/curriculum")
 async def get_course_curriculum(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     backend = _backend_client()
-    session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
+    session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"], True)
     manifest = await _run_sync(backend.get_manifest, session_id)
     lessons = []
     for idx, item in enumerate(manifest.get("watch_order", []) if isinstance(manifest, dict) else []):
@@ -388,6 +500,9 @@ async def get_course_curriculum(session_id: str, current_user: Dict[str, Any] = 
         "gap_analysis": session.gap_analysis,
         "concepts": session.concepts,
         "lessons": lessons,
+        "is_expired": bool(isinstance(session.metadata, dict) and session.metadata.get("is_expired", False)),
+        "expired_date": session.metadata.get("expired_date") if isinstance(session.metadata, dict) else None,
+        "quality_check": session.metadata.get("quality_check") if isinstance(session.metadata, dict) else None,
     }
 
 
@@ -398,11 +513,29 @@ async def get_lesson_content(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     backend = _backend_client()
-    await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
+    await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"], True)
     content = await _run_sync(backend.get_lesson_content, lesson_file)
     if not content:
         raise HTTPException(status_code=404, detail="Lesson content not found")
     return {"lesson_file": lesson_file, "content": content, "format": "markdown"}
+
+
+@router.get("/media/images/{filename:path}")
+async def stream_image(filename: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    files = _files_client()
+    resp = await _run_sync(files.fetch_file, "images", filename)
+    if resp.status_code == 404:
+        raise HTTPException(status_code=404, detail="Image file not found")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="Failed to stream image from FILES")
+    media_type = resp.headers.get("content-type") or (
+        "image/svg+xml" if filename.lower().endswith(".svg") else "image/jpeg"
+    )
+    return Response(
+        content=resp.content,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 @router.get("/media/audio/{filename:path}")
@@ -437,7 +570,7 @@ async def generate_assignment(session_id: str, current_user: Dict[str, Any] = De
 @router.get("/courses/{session_id}/assignments")
 async def list_course_assignments(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     backend = _backend_client()
-    await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
+    await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"], True)
     return {"assignments": await _run_sync(backend.list_assignments, session_id)}
 
 
@@ -449,7 +582,7 @@ async def get_assignment(assignment_id: str, current_user: Dict[str, Any] = Depe
         raise HTTPException(status_code=404, detail="Assignment not found")
     sid = assignment.get("session_id")
     if sid:
-        await _run_sync(_require_owned_session, backend, sid, current_user["user_id"])
+        await _run_sync(_require_owned_session, backend, sid, current_user["user_id"], True)
     return {"assignment": assignment}
 
 
@@ -467,7 +600,7 @@ async def submit_assignment(
         raise HTTPException(status_code=404, detail="Assignment not found")
     sid = assignment.get("session_id")
     if sid:
-        await _run_sync(_require_owned_session, backend, sid, uid)
+        await _run_sync(_require_owned_session, backend, sid, uid, True)
     eval_result = await _run_async(agents.evaluate_assignment(assignment_id, req.user_answers, uid))
     await _run_async(agents.save_progress_summary(uid))
     return eval_result
@@ -497,7 +630,7 @@ async def mentoring_chat(req: MentoringChatRequest, current_user: Dict[str, Any]
     agents = _agents_client()
     uid = current_user["user_id"]
     if req.session_id:
-        await _run_sync(_require_owned_session, backend, req.session_id, uid)
+        await _run_sync(_require_owned_session, backend, req.session_id, uid, True)
     return await _run_async(
         agents.mentoring_chat(
             user_id=uid,
@@ -544,3 +677,483 @@ async def get_models(current_user: Dict[str, Any] = Depends(get_current_user)):
 async def select_model(req: ModelSelectRequest, current_user: Dict[str, Any] = Depends(get_current_user)):
     agents = _agents_client()
     return await _run_async(agents.select_model(req.model_name))
+
+
+# ==================== PLATFORM ADMIN & GRAPHS (AIRFLOW) ====================
+
+@router.post("/admin/login")
+async def admin_login(req: AuthCredentialsRequest):
+    if not verify_platform_admin(req.username, req.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid platform admin credentials",
+        )
+    token = create_access_token(
+        user_id="platform-admin",
+        username=req.username.strip(),
+        role="admin",
+        expires_hours=24,
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "admin": {
+            "user_id": "platform-admin",
+            "username": req.username.strip(),
+            "role": "admin",
+        },
+    }
+
+
+@router.get("/admin/me")
+async def admin_me(current_admin: Dict[str, Any] = Depends(get_admin_user)):
+    return {"admin": current_admin}
+
+
+@router.get("/admin/curated")
+async def admin_list_curated(current_user: Dict[str, Any] = Depends(get_admin_user)):
+    def _fetch():
+        r = requests.get(f"{CONNECTORS_BASE}/curated", timeout=15)
+        r.raise_for_status()
+        return r.json()
+    return await _run_sync(_fetch)
+
+
+@router.get("/admin/curated/{curated_id}")
+async def admin_get_curated(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    def _fetch():
+        r = requests.get(f"{CONNECTORS_BASE}/curated/{curated_id}", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Curated course not found")
+        r.raise_for_status()
+        return r.json()
+    return await _run_sync(_fetch)
+
+
+@router.get("/admin/curated/{curated_id}/document")
+async def admin_download_curated_document(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    """Stream the original uploaded curated source document from the FILES container."""
+    def _get_meta():
+        r = requests.get(f"{CONNECTORS_BASE}/curated/{curated_id}", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Curated course not found")
+        r.raise_for_status()
+        return r.json()
+
+    doc = await _run_sync(_get_meta)
+    doc_path = str(doc.get("document_path") or "").strip()
+    filename = doc.get("document_filename") or "document"
+    if not doc_path:
+        raise HTTPException(status_code=404, detail="No document file attached")
+
+    # document_path stored as "<category>/<file>" or "uploads/<file>" inside FILES
+    if "/" in doc_path:
+        category, file_name = doc_path.split("/", 1)
+    else:
+        category, file_name = "uploads", doc_path
+
+    files = _files_client()
+    resp = await _run_sync(files.fetch_file, category, file_name)
+    if resp.status_code == 404:
+        # Fallback: serve extracted text directly if original binary was pruned
+        text = doc.get("document_content") or ""
+        return Response(
+            content=text.encode("utf-8"),
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'inline; filename="{filename}.txt"'},
+        )
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail="Failed to fetch document from FILES")
+    return Response(
+        content=resp.content,
+        media_type=resp.headers.get("content-type", "application/octet-stream"),
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@router.post("/admin/curated")
+async def admin_upload_curated(
+    file: UploadFile = File(...),
+    title: str = Form(...),
+    description: str = Form(""),
+    category: str = Form("General"),
+    start_date: str = Form(""),
+    expiry_date: str = Form(""),
+    theme_suggestion: str = Form("topic focused"),
+    current_user: Dict[str, Any] = Depends(get_admin_user),
+):
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded document is empty")
+
+    backend = _backend_client()
+    filename = file.filename or "curated_doc.txt"
+    content_type = file.content_type or "application/octet-stream"
+
+    # 1. Store original document in FILES container
+    upload_info = await _run_sync(backend.upload_source_bytes, filename, raw, content_type)
+    file_id = upload_info["file_id"]
+    source_uri = f"file://{file_id}"
+
+    # 2. Extract document text via Connectors DataExtractor (with UTF-8 fallback)
+    extracted_text = ""
+    try:
+        extracted = await _run_sync(backend.extract, source_uri)
+        extracted_text = str((extracted.get("data") or {}).get("content") or "")
+    except Exception:
+        try:
+            extracted_text = raw.decode("utf-8", errors="ignore")
+        except Exception:
+            extracted_text = ""
+
+    # 3. Persist curated course record in PostgreSQL
+    def _save():
+        r = requests.post(
+            f"{CONNECTORS_BASE}/curated",
+            json={
+                "title": title.strip(),
+                "description": description.strip(),
+                "category": (category or "General").strip(),
+                "theme_suggestion": (theme_suggestion or "topic focused").strip(),
+                "start_date": start_date.strip() or None,
+                "expiry_date": expiry_date.strip() or None,
+                "document_path": file_id,
+                "document_filename": filename,
+                "document_content": extracted_text,
+                "created_by": current_user.get("username") or current_user.get("user_id"),
+            },
+            timeout=15,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    created = await _run_sync(_save)
+
+    # 3b. Index document chunks in Vectors service (non-blocking)
+    def _ingest_vectors():
+        if not extracted_text.strip():
+            return {"indexed": False}
+        try:
+            vr = requests.post(
+                f"{VECTORS_BASE}/ingest",
+                json={
+                    "doc_id": created["id"],
+                    "title": created["title"],
+                    "content": extracted_text,
+                    "metadata": {
+                        "category": created.get("category", "General"),
+                        "filename": filename,
+                    },
+                },
+                timeout=30,
+            )
+            return vr.json() if vr.status_code == 200 else {"indexed": False, "status_code": vr.status_code}
+        except Exception as exc:
+            return {"indexed": False, "error": str(exc)}
+
+    await _run_sync(_ingest_vectors)
+
+    # 4. Trigger Airflow DAG 1 (doc_quality_check) automatically
+    dag_trigger = await _run_sync(
+        graphs_client.trigger_dag,
+        "doc_quality_check",
+        {
+            "curated_id": created["id"],
+            "triggered_by": f"admin_upload:{current_user.get('username') or current_user['user_id']}",
+        },
+    )
+    return {"curated_course": created, "doc_quality_dag": dag_trigger}
+
+
+@router.delete("/admin/curated/{curated_id}")
+async def admin_delete_curated(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    def _del():
+        try:
+            requests.delete(f"{VECTORS_BASE}/documents/{curated_id}", timeout=10)
+        except Exception:
+            pass
+        r = requests.delete(f"{CONNECTORS_BASE}/curated/{curated_id}", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Curated course not found")
+        r.raise_for_status()
+        return r.json()
+    return await _run_sync(_del)
+
+
+class CuratedChatRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    top_k: int = Field(default=4, ge=1, le=8)
+
+
+@router.post("/admin/curated/{curated_id}/chat")
+async def admin_chat_curated_document(
+    curated_id: str,
+    req: CuratedChatRequest,
+    current_user: Dict[str, Any] = Depends(get_admin_user),
+):
+    """RAG-based Q&A over ANY curated document (approved, active, rejected, expired, or pending)."""
+    def _get_doc():
+        r = requests.get(f"{CONNECTORS_BASE}/curated/{curated_id}", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Curated course not found")
+        r.raise_for_status()
+        return r.json()
+
+    doc = await _run_sync(_get_doc)
+    doc_content = str(doc.get("document_content") or "").strip()
+
+    # Ensure document is indexed in Vectors service
+    def _ensure_and_query():
+        st = requests.get(f"{VECTORS_BASE}/documents/{curated_id}/status", timeout=10)
+        chunks_count = st.json().get("chunks_count", 0) if st.status_code == 200 else 0
+        if chunks_count == 0 and doc_content:
+            ing = requests.post(
+                f"{VECTORS_BASE}/ingest",
+                json={
+                    "doc_id": curated_id,
+                    "title": doc.get("title", ""),
+                    "content": doc_content,
+                    "metadata": {
+                        "category": doc.get("category", "General"),
+                        "filename": doc.get("document_filename", ""),
+                        "status": doc.get("status", ""),
+                    },
+                },
+                timeout=60,
+            )
+            if ing.status_code == 200:
+                chunks_count = ing.json().get("chunks_indexed", 0)
+        qr = requests.post(
+            f"{VECTORS_BASE}/query",
+            json={"doc_id": curated_id, "question": req.question.strip(), "top_k": req.top_k},
+            timeout=30,
+        )
+        qr.raise_for_status()
+        return chunks_count, qr.json().get("results", [])
+
+    chunks_count, retrieved = await _run_sync(_ensure_and_query)
+
+    # Build grounded prompt with document metadata + retrieved passages
+    passages_block = "\n\n".join(
+        f"[Excerpt {i + 1} | relevance {r.get('score', 0):.2f}]\n{r.get('text', '')}"
+        for i, r in enumerate(retrieved)
+    ) or "(No text excerpts available.)"
+
+    quality_report = doc.get("doc_quality_report") or {}
+    quality_issues = quality_report.get("issues") or []
+    grounded_prompt = (
+        "You are an enterprise document review assistant. Answer the administrator's question "
+        "STRICTLY using the document metadata and retrieved excerpts below. "
+        "Be concise, clear, and cite excerpt numbers like [Excerpt 1] when relevant. "
+        "If the answer is not in the provided excerpts, clearly say so.\n\n"
+        f"DOCUMENT METADATA:\n"
+        f"- Title: {doc.get('title', '')}\n"
+        f"- Category: {doc.get('category', 'General')}\n"
+        f"- Status: {'expired' if doc.get('is_expired') else doc.get('status', 'pending')}\n"
+        f"- Quality Status: {doc.get('doc_quality_status', 'pending')} (score: {doc.get('doc_quality_score')})\n"
+        f"- Quality Issues: {'; '.join(quality_issues) if quality_issues else 'None'}\n"
+        f"- Expiry Date: {doc.get('expiry_date') or 'Never'}\n\n"
+        f"RETRIEVED DOCUMENT EXCERPTS:\n{passages_block}\n\n"
+        f"ADMIN QUESTION: {req.question.strip()}"
+    )
+
+    agents = _agents_client()
+    chat_res = await _run_async(
+        agents.mentoring_chat(
+            user_id="platform-admin",
+            message=grounded_prompt,
+            mode="general",
+            session_id=None,
+            conversation_id=None,
+        )
+    )
+    answer = chat_res.get("response") or chat_res.get("answer") or "No response generated."
+
+    return {
+        "curated_id": curated_id,
+        "title": doc.get("title", ""),
+        "doc_status": "expired" if doc.get("is_expired") else doc.get("status", "pending"),
+        "chunks_count": chunks_count,
+        "question": req.question.strip(),
+        "answer": answer,
+        "sources": [
+            {
+                "chunk_index": r.get("chunk_index", 0),
+                "text": r.get("text", ""),
+                "score": r.get("score", 0),
+            }
+            for r in retrieved
+        ],
+    }
+
+
+@router.post("/admin/curated/{curated_id}/check-quality")
+async def admin_recheck_curated_quality(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    dag_trigger = await _run_sync(
+        graphs_client.trigger_dag,
+        "doc_quality_check",
+        {
+            "curated_id": curated_id,
+            "triggered_by": f"admin_manual:{current_user.get('username') or current_user['user_id']}",
+        },
+    )
+    return {"curated_id": curated_id, "dag_trigger": dag_trigger}
+
+
+@router.post("/admin/curated/{curated_id}/generate")
+async def admin_generate_curated_course(curated_id: str, current_user: Dict[str, Any] = Depends(get_admin_user)):
+    """Create a shared catalog session linked to a curated doc and trigger course + quality DAG."""
+    def _get_doc():
+        r = requests.get(f"{CONNECTORS_BASE}/curated/{curated_id}", timeout=15)
+        if r.status_code == 404:
+            raise HTTPException(status_code=404, detail="Curated course not found")
+        r.raise_for_status()
+        return r.json()
+
+    doc = await _run_sync(_get_doc)
+    if doc.get("is_expired"):
+        raise HTTPException(status_code=400, detail="Cannot generate a course from an expired document")
+    if doc.get("doc_quality_status") == "rejected":
+        raise HTTPException(status_code=400, detail="Cannot generate a course from a quality-rejected document")
+
+    # Build a clean shared catalog session owned by system user_id="1"
+    import re
+    slug = re.sub(r"[^a-z0-9]+", "-", doc["title"].lower()).strip("-")[:50] or curated_id
+    session_id = f"catalog_{slug}_{curated_id[-6:]}"
+
+    def _create_session():
+        meta = {
+            "is_free_catalog": True,
+            "curated_id": curated_id,
+            "course_slug": slug,
+            "category": doc.get("category") or "Curated",
+            "level": "beginner",
+            "theme_suggestion": doc.get("theme_suggestion") or "topic focused",
+            "start_date": doc.get("start_date"),
+            "expiry_date": doc.get("expiry_date"),
+            "is_expired": False,
+            "course_status": "active",
+        }
+        plan = {
+            "main_topic": doc["title"],
+            "goal": doc.get("description") or f"Curated course with {meta['theme_suggestion']} style.",
+            "estimated_time_hours": 3,
+            "theme_suggestion": meta["theme_suggestion"],
+            "roadmap": [
+                {
+                    "phase_number": 1,
+                    "title": f"Module 1: Core Foundations ({doc['title']})",
+                    "description": doc.get("description") or "",
+                    "topics": [doc["title"]],
+                    "estimated_hours": 3,
+                }
+            ],
+        }
+        r = requests.post(
+            f"{CONNECTORS_BASE}/sessions",
+            json={
+                "user_id": "1",
+                "mode": "reference",
+                "session_id": session_id,
+                "learning_plan": plan,
+                "extracted_data": {"type": "document", "data": {"content": doc.get("document_content", "")[:12000]}},
+                "metadata": meta,
+            },
+            timeout=20,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    await _run_sync(_create_session)
+
+    # Link session_id back onto curated_courses record
+    def _link():
+        r = requests.put(
+            f"{CONNECTORS_BASE}/curated/{curated_id}",
+            json={"session_id": session_id, "status": "generating"},
+            timeout=15,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    await _run_sync(_link)
+
+    # Trigger course generation in Agents container
+    agents = _agents_client()
+    gen_result = await _run_async(agents.generate_course(session_id))
+
+    # Update curated record to active
+    def _mark_active():
+        r = requests.put(
+            f"{CONNECTORS_BASE}/curated/{curated_id}",
+            json={"status": "active"},
+            timeout=15,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    await _run_sync(_mark_active)
+
+    # Trigger Airflow DAG 3 (course_quality_check) + DAG 4 (course_image_pipeline) automatically
+    dag_trigger = await _run_sync(
+        graphs_client.trigger_dag,
+        "course_quality_check",
+        {
+            "session_id": session_id,
+            "curated_id": curated_id,
+            "triggered_by": f"curated_generate:{current_user.get('username') or current_user['user_id']}",
+        },
+    )
+    img_dag_trigger = await _run_sync(
+        graphs_client.trigger_dag,
+        "course_image_pipeline",
+        {
+            "session_id": session_id,
+            "topic": doc["title"],
+            "triggered_by": f"curated_generate:{current_user.get('username') or current_user['user_id']}",
+        },
+    )
+    return {
+        "curated_id": curated_id,
+        "session_id": session_id,
+        "generation": gen_result,
+        "quality_check_dag": dag_trigger,
+        "image_pipeline_dag": img_dag_trigger,
+    }
+
+
+@router.get("/admin/dags")
+async def admin_list_dags(limit: int = Query(default=40, ge=1, le=200), current_user: Dict[str, Any] = Depends(get_admin_user)):
+    airflow_health = await _run_sync(graphs_client.health)
+    airflow_dags = await _run_sync(graphs_client.list_dags)
+
+    def _runs():
+        r = requests.get(f"{CONNECTORS_BASE}/dag-runs?limit={limit}", timeout=15)
+        r.raise_for_status()
+        return r.json()
+
+    runs_data = await _run_sync(_runs)
+    return {
+        "airflow_health": airflow_health,
+        "dags": airflow_dags.get("dags", []),
+        "dag_runs": runs_data.get("dag_runs", []),
+    }
+
+
+@router.post("/admin/dags/{dag_id}/trigger")
+async def admin_trigger_dag(
+    dag_id: str,
+    payload: Optional[Dict[str, Any]] = None,
+    current_user: Dict[str, Any] = Depends(get_admin_user),
+):
+    allowed = {
+        "doc_quality_check",
+        "course_expiry_check",
+        "course_quality_check",
+        "course_image_pipeline",
+    }
+    if dag_id not in allowed:
+        raise HTTPException(status_code=400, detail=f"Unknown DAG '{dag_id}'. Allowed: {sorted(allowed)}")
+    conf = dict(payload or {})
+    conf.setdefault("triggered_by", f"admin_manual:{current_user.get('username') or current_user['user_id']}")
+    return await _run_sync(graphs_client.trigger_dag, dag_id, conf)

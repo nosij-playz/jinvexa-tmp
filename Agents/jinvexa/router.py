@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import time
+from collections import deque
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -31,30 +33,186 @@ from Agents.jinvexa.MentoringAgent import MentoringAgent
 logger = logging.getLogger("Agents.jinvexa")
 
 
+class ModelRateTracker:
+    """Sliding-window (60s) free-tier RPM/TPM tracker with cooldown circuit breaker."""
+
+    WINDOW_SECONDS = 60.0
+
+    def __init__(self, safety_ratio: float = 0.85, default_cooldown: float = 60.0, error_cooldown: float = 30.0, max_cooldown: float = 120.0):
+        self.safety_ratio = safety_ratio
+        self.default_cooldown = default_cooldown
+        self.error_cooldown = error_cooldown
+        self.max_cooldown = max_cooldown
+        self._events: Dict[str, Deque[Tuple[float, int]]] = {}
+        self._cooldown_until: Dict[str, float] = {}
+        self._total_requests: Dict[str, int] = {}
+        self._rate_limit_hits: Dict[str, int] = {}
+        self._last_error: Dict[str, str] = {}
+        self._last_used_model: Optional[str] = None
+        self._last_failover_reason: Optional[str] = None
+
+    def _prune(self, model: str, now: float) -> Deque[Tuple[float, int]]:
+        q = self._events.setdefault(model, deque())
+        cutoff = now - self.WINDOW_SECONDS
+        while q and q[0][0] < cutoff:
+            q.popleft()
+        return q
+
+    def cooldown_remaining(self, model: str) -> float:
+        until = self._cooldown_until.get(model, 0.0)
+        return max(0.0, until - time.monotonic())
+
+    def usage(self, model: str) -> Tuple[int, int]:
+        q = self._prune(model, time.monotonic())
+        rpm = len(q)
+        tpm = sum(tokens for _, tokens in q)
+        return rpm, tpm
+
+    def has_headroom(self, model: str, rpm_limit: int, tpm_limit: int, estimated_tokens: int) -> bool:
+        if self.cooldown_remaining(model) > 0:
+            return False
+        rpm, tpm = self.usage(model)
+        safe_rpm = max(1, int(rpm_limit * self.safety_ratio))
+        safe_tpm = max(500, int(tpm_limit * self.safety_ratio))
+        return (rpm + 1) <= safe_rpm and (tpm + estimated_tokens) <= safe_tpm
+
+    def record_success(self, model: str, tokens_used: int) -> None:
+        now = time.monotonic()
+        q = self._prune(model, now)
+        q.append((now, max(1, tokens_used)))
+        self._total_requests[model] = self._total_requests.get(model, 0) + 1
+        self._last_used_model = model
+        self._last_error.pop(model, None)
+
+    def record_rate_limit(self, model: str, cooldown_seconds: Optional[float] = None, reason: str = "HTTP 429 rate limit") -> None:
+        cd = cooldown_seconds if cooldown_seconds is not None else self.default_cooldown
+        cd = max(5.0, min(cd, self.max_cooldown))
+        self._cooldown_until[model] = time.monotonic() + cd
+        self._rate_limit_hits[model] = self._rate_limit_hits.get(model, 0) + 1
+        self._last_error[model] = reason
+        self._last_failover_reason = f"{model}: {reason} (cooldown {int(cd)}s)"
+
+    def record_error(self, model: str, reason: str) -> None:
+        cd = max(5.0, min(self.error_cooldown, self.max_cooldown))
+        self._cooldown_until[model] = time.monotonic() + cd
+        self._last_error[model] = reason
+        self._last_failover_reason = f"{model}: {reason} (cooldown {int(cd)}s)"
+
+    def snapshot(self, model: str, rpm_limit: int, tpm_limit: int, configured: bool) -> Dict[str, Any]:
+        rpm, tpm = self.usage(model)
+        cd = round(self.cooldown_remaining(model), 1)
+        if not configured:
+            state = "unconfigured"
+        elif cd > 0:
+            state = "cooldown"
+        elif rpm >= int(rpm_limit * self.safety_ratio) or tpm >= int(tpm_limit * self.safety_ratio):
+            state = "throttled"
+        else:
+            state = "healthy"
+        return {
+            "state": state,
+            "rpm_used": rpm,
+            "rpm_limit": rpm_limit,
+            "tpm_used": tpm,
+            "tpm_limit": tpm_limit,
+            "cooldown_remaining_s": cd,
+            "total_requests": self._total_requests.get(model, 0),
+            "rate_limit_hits": self._rate_limit_hits.get(model, 0),
+            "last_error": self._last_error.get(model),
+        }
+
+
 class MultiProviderLLMClient:
-    """OpenAI-compatible LLM client with NVIDIA NIM primary and GroqCloud backup via Vault."""
+    """Intelligent free-tier rate-limit router across NVIDIA NIM (primary) and GroqCloud (backup)."""
 
     def __init__(self, config: Config, timeout: float = 25.0, max_concurrency: int = 3):
         self.config = config
         self.model = config.get_model()
         self.timeout = timeout
         self._semaphore = asyncio.Semaphore(max_concurrency)
+        rc = config.get_routing_config()
+        self.tracker = ModelRateTracker(
+            safety_ratio=float(rc.get("safety_ratio", 0.85)),
+            default_cooldown=float(rc.get("default_cooldown_seconds", 60)),
+            error_cooldown=float(rc.get("error_cooldown_seconds", 30)),
+            max_cooldown=float(rc.get("max_cooldown_seconds", 120)),
+        )
         logger.info(
-            "MultiProviderLLMClient initialized: primary=%s (%s) backup=%s (%s)",
-            self.config.get_model_provider(self.model),
-            self.model,
-            self.config.backup_provider,
-            self.config.get_backup_model(),
+            "Auto-router initialized (mode=%s): chain=%s",
+            rc.get("mode", "auto_rate_limit"),
+            self.config.get_text_chain(),
         )
 
-    def _build_attempts(self) -> List[Tuple[str, str]]:
-        primary_provider = self.config.get_model_provider(self.model)
-        attempts: List[Tuple[str, str]] = [(primary_provider, self.model)]
-        if primary_provider != self.config.backup_provider:
-            attempts.append((self.config.backup_provider, self.config.get_backup_model()))
-        else:
-            attempts.append((self.config.default_provider, self.config.default_model))
+    @staticmethod
+    def _estimate_tokens(messages: List[Dict[str, str]]) -> int:
+        chars = sum(len(m.get("content", "")) for m in messages)
+        return max(256, (chars // 4) + 512)
+
+    def _build_attempts(self, estimated_tokens: int = 1024) -> List[Tuple[str, str]]:
+        """Rank candidate models automatically by free-tier RPM/TPM headroom and cooldown state."""
+        chain = self.config.get_text_chain()
+        preferred: List[Tuple[str, str]] = []
+        throttled: List[Tuple[str, str]] = []
+        cooling: List[Tuple[float, str, str]] = []
+
+        for model_id in chain:
+            provider = self.config.get_model_provider(model_id)
+            creds = self.config.get_provider_credentials(provider)
+            if not creds.get("api_key") or not creds.get("base_url"):
+                continue
+            cd = self.tracker.cooldown_remaining(model_id)
+            if cd > 0:
+                cooling.append((cd, provider, model_id))
+                continue
+            limits = self.config.get_model_limits(model_id)
+            if self.tracker.has_headroom(model_id, limits["rpm_limit"], limits["tpm_limit"], estimated_tokens):
+                preferred.append((provider, model_id))
+            else:
+                throttled.append((provider, model_id))
+
+        # Order: models with headroom -> throttled (no cooldown) -> soonest-to-recover cooling models
+        cooling.sort(key=lambda item: item[0])
+        attempts = preferred + throttled + [(p, m) for _, p, m in cooling]
         return attempts
+
+    def get_active_model(self) -> str:
+        attempts = self._build_attempts(estimated_tokens=512)
+        if attempts:
+            return attempts[0][1]
+        return self.config.default_model
+
+    def get_routing_telemetry(self) -> Dict[str, Any]:
+        rc = self.config.get_routing_config()
+        active_model = self.get_active_model()
+        active_provider = self.config.get_model_provider(active_model)
+        statuses = []
+        for model_id in self.config.get_text_chain():
+            provider = self.config.get_model_provider(model_id)
+            creds = self.config.get_provider_credentials(provider)
+            limits = self.config.get_model_limits(model_id)
+            snap = self.tracker.snapshot(
+                model=model_id,
+                rpm_limit=limits["rpm_limit"],
+                tpm_limit=limits["tpm_limit"],
+                configured=bool(creds.get("api_key")),
+            )
+            statuses.append({
+                "name": model_id,
+                "provider": provider,
+                "role": self.config.get_model_role(model_id),
+                "description": self.config.get_model_description(model_id),
+                "is_active": model_id == active_model,
+                **snap,
+            })
+        return {
+            "routing_mode": rc.get("mode", "auto_rate_limit"),
+            "safety_ratio": float(rc.get("safety_ratio", 0.85)),
+            "active_model": active_model,
+            "active_provider": active_provider,
+            "last_used_model": self.tracker._last_used_model,
+            "last_failover_reason": self.tracker._last_failover_reason,
+            "models": statuses,
+        }
 
     async def _call_openai_compatible(
         self,
@@ -62,6 +220,7 @@ class MultiProviderLLMClient:
         api_key: str,
         model: str,
         messages: List[Dict[str, str]],
+        estimated_tokens: int,
     ) -> str:
         url = f"{base_url.rstrip('/')}/chat/completions"
         headers = {
@@ -78,37 +237,58 @@ class MultiProviderLLMClient:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         async with self._semaphore:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                for attempt in range(2):
-                    resp = await client.post(url, headers=headers, json=payload)
-                    if resp.status_code == 429 and attempt == 0:
-                        wait_s = self._parse_retry_after(resp)
-                        logger.warning("Rate limit (429) on %s; retrying once in %.2fs", model, wait_s)
-                        await asyncio.sleep(wait_s)
-                        continue
-                    if resp.status_code >= 400:
-                        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-                    data = resp.json()
-                    content = data["choices"][0]["message"].get("content")
-                    if not content or not str(content).strip():
-                        raise RuntimeError(f"Empty content returned by model '{model}'")
-                    return str(content)
-        raise RuntimeError(f"Exhausted retries for model '{model}'")
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code == 429:
+                    wait_s = self._parse_retry_after(resp)
+                    self.tracker.record_rate_limit(model, cooldown_seconds=wait_s, reason="HTTP 429 rate limit")
+                    raise RuntimeError(f"HTTP 429 rate limit on {model} (cooldown {int(wait_s)}s)")
+                if resp.status_code >= 400:
+                    self.tracker.record_error(model, f"HTTP {resp.status_code}")
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                data = resp.json()
+                content = data["choices"][0]["message"].get("content")
+                if not content or not str(content).strip():
+                    self.tracker.record_error(model, "Empty response")
+                    raise RuntimeError(f"Empty content returned by model '{model}'")
+
+                total_tokens = int((data.get("usage") or {}).get("total_tokens") or estimated_tokens)
+                self.tracker.record_success(model, total_tokens)
+                self._inspect_rate_limit_headers(model, resp)
+                return str(content)
+
+    def _inspect_rate_limit_headers(self, model: str, resp: httpx.Response) -> None:
+        """Proactively cool down a model when provider headers report near-zero remaining quota."""
+        rem_req = resp.headers.get("x-ratelimit-remaining-requests")
+        rem_tok = resp.headers.get("x-ratelimit-remaining-tokens")
+        try:
+            if rem_req is not None and int(rem_req) <= 1:
+                self.tracker.record_rate_limit(model, cooldown_seconds=30.0, reason="Remaining RPM <= 1")
+                logger.info("Proactive cooldown for %s (x-ratelimit-remaining-requests=%s)", model, rem_req)
+                return
+        except ValueError:
+            pass
+        try:
+            if rem_tok is not None and int(rem_tok) < 500:
+                self.tracker.record_rate_limit(model, cooldown_seconds=30.0, reason="Remaining TPM < 500")
+                logger.info("Proactive cooldown for %s (x-ratelimit-remaining-tokens=%s)", model, rem_tok)
+        except ValueError:
+            pass
 
     @staticmethod
     def _parse_retry_after(resp: httpx.Response) -> float:
         header = resp.headers.get("retry-after")
         if header:
             try:
-                return max(0.5, min(float(header), 4.0))
+                return max(5.0, min(float(header), 120.0))
             except ValueError:
                 pass
         match = re.search(r"try again in\s+([0-9.]+)s", resp.text, re.IGNORECASE)
         if match:
             try:
-                return max(0.5, min(float(match.group(1)) + 0.3, 4.5))
+                return max(5.0, min(float(match.group(1)) + 1.0, 120.0))
             except ValueError:
                 pass
-        return 2.0
+        return 60.0
 
     async def complete(self, prompt: str, system_prompt: Optional[str] = None) -> str:
         messages: List[Dict[str, str]] = []
@@ -116,8 +296,9 @@ class MultiProviderLLMClient:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
+        estimated_tokens = self._estimate_tokens(messages)
         errors: List[str] = []
-        for provider, model_id in self._build_attempts():
+        for provider, model_id in self._build_attempts(estimated_tokens=estimated_tokens):
             creds = self.config.get_provider_credentials(provider)
             api_key = creds.get("api_key", "")
             base_url = creds.get("base_url", "")
@@ -125,9 +306,11 @@ class MultiProviderLLMClient:
                 errors.append(f"{provider}: missing API key or base_url in Vault (secret/jinvexa/llm)")
                 continue
             try:
-                return await self._call_openai_compatible(base_url, api_key, model_id, messages)
+                result = await self._call_openai_compatible(base_url, api_key, model_id, messages, estimated_tokens)
+                self.model = model_id
+                return result
             except Exception as exc:
-                logger.warning("LLM provider '%s' (%s) failed: %s; failing over...", provider, model_id, exc)
+                logger.warning("Auto-router failing over from '%s' (%s): %s", provider, model_id, exc)
                 errors.append(f"{provider}({model_id}): {exc}")
 
         logger.error("All LLM providers failed: %s", "; ".join(errors))
@@ -300,21 +483,24 @@ def list_instructions():
 
 @router.get("/models")
 def get_models():
-    current = config.get_model()
+    telemetry = llm_client.get_routing_telemetry()
+    active_model = telemetry["active_model"]
     nvidia_creds = config.get_provider_credentials("nvidia")
     groq_creds = config.get_provider_credentials("groq")
     return {
-        "current_model": current,
-        "primary_provider": config.get_model_provider(current),
+        "routing_mode": telemetry["routing_mode"],
+        "current_model": active_model,
+        "primary_provider": telemetry["active_provider"],
         "backup_provider": config.backup_provider,
         "backup_model": config.get_backup_model(),
         "nvidia_configured": bool(nvidia_creds.get("api_key")),
         "groq_configured": bool(groq_creds.get("api_key")),
-        "description": config.get_model_description(current),
-        "capabilities": config.get_model_capabilities(current),
-        "type": config.get_model_type(current),
-        "supports_document_scan": config.supports_document_scan(current),
+        "description": config.get_model_description(active_model),
+        "capabilities": config.get_model_capabilities(active_model),
+        "type": config.get_model_type(active_model),
+        "supports_document_scan": config.supports_document_scan(active_model),
         "vision_models": config.get_vision_models(),
+        "routing": telemetry,
         "available_models": [
             {
                 "name": name,
@@ -329,10 +515,10 @@ def get_models():
 
 @router.post("/models/select")
 def select_model(req: SelectModelRequest):
-    if not config.set_model(req.model_name):
-        raise HTTPException(status_code=400, detail=f"Unknown model: {req.model_name}")
-    llm_client.model = req.model_name
-    return {"status": "updated", "model": req.model_name, "provider": config.get_model_provider(req.model_name)}
+    raise HTTPException(
+        status_code=403,
+        detail="Manual model selection is disabled. Automatic free-tier rate-limit routing is active.",
+    )
 
 
 # ==================== DISCOVERY ====================

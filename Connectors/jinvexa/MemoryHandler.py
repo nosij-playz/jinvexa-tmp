@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -24,9 +25,16 @@ class MemoryHandler:
         self._cache: Dict[str, SessionMemory] = {}
         self._profile_cache: Dict[str, UserProfile] = {}
 
-        if self.storage_type == "postgres" and not postgres_db.is_connected():
-            print("⚠️ Postgres not connected. Falling back to FILES JSON storage.")
-            self.storage_type = "json"
+        if self.storage_type == "postgres":
+            connected = False
+            for attempt in range(10):
+                if postgres_db.is_connected():
+                    connected = True
+                    break
+                time.sleep(2)
+            if not connected:
+                print("⚠️ Postgres not connected after retries. Falling back to FILES JSON storage.")
+                self.storage_type = "json"
 
         print(f"💾 MemoryHandler initialized (Storage: {self.storage_type.upper()} + FILES container)")
 
@@ -43,10 +51,13 @@ class MemoryHandler:
         learning_plan: Optional[Dict] = None,
         user_profile: Optional[UserProfile] = None,
         initial_message: Optional[str] = None,
+        session_id: Optional[str] = None,
+        metadata: Optional[Dict] = None,
     ) -> SessionMemory:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        hash_suffix = hashlib.md5(f"{user_id}{datetime.now()}".encode()).hexdigest()[:8]
-        session_id = f"{user_id}_{timestamp}_{hash_suffix}"
+        if not session_id:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            hash_suffix = hashlib.md5(f"{user_id}{datetime.now()}".encode()).hexdigest()[:8]
+            session_id = f"{user_id}_{timestamp}_{hash_suffix}"
         now = datetime.now().isoformat()
 
         conv_history = []
@@ -66,6 +77,7 @@ class MemoryHandler:
             gap_analysis=gap_analysis,
             learning_plan=learning_plan,
             user_profile=user_profile.to_dict() if hasattr(user_profile, "to_dict") else user_profile,
+            metadata=metadata or {},
         )
 
         self._cache[session_id] = session

@@ -39,7 +39,29 @@ def get_cors_origins() -> list[str]:
     return [o.strip() for o in str(raw).split(",") if o.strip()]
 
 
-def create_access_token(user_id: int | str, username: str, expires_hours: int = 24) -> str:
+def get_platform_admin_credentials() -> tuple[str, str]:
+    try:
+        admin_cfg = vault_client.get_secret("jinvexa/admin")
+    except Exception:
+        admin_cfg = {}
+    username = str(admin_cfg.get("ADMIN_USERNAME") or os.environ.get("PLATFORM_ADMIN_USER") or "jinvexa-admin")
+    password = str(admin_cfg.get("ADMIN_PASSWORD") or os.environ.get("PLATFORM_ADMIN_PASS") or "admin@123")
+    return username, password
+
+
+def verify_platform_admin(username: str, password: str) -> bool:
+    expected_user, expected_pass = get_platform_admin_credentials()
+    user_ok = hmac.compare_digest((username or "").strip().encode("utf-8"), expected_user.encode("utf-8"))
+    pass_ok = hmac.compare_digest((password or "").encode("utf-8"), expected_pass.encode("utf-8"))
+    return bool(user_ok and pass_ok)
+
+
+def create_access_token(
+    user_id: int | str,
+    username: str,
+    expires_hours: int = 24,
+    role: str = "learner",
+) -> str:
     now = int(time.time())
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
     payload = _b64url_encode(
@@ -47,6 +69,7 @@ def create_access_token(user_id: int | str, username: str, expires_hours: int = 
             {
                 "sub": str(user_id),
                 "username": username,
+                "role": role,
                 "iat": now,
                 "exp": now + expires_hours * 3600,
             },
@@ -83,7 +106,11 @@ def decode_access_token(token: str) -> Dict[str, Any]:
     if not payload.get("sub"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token missing subject")
 
-    return {"user_id": str(payload["sub"]), "username": str(payload.get("username", ""))}
+    return {
+        "user_id": str(payload["sub"]),
+        "username": str(payload.get("username", "")),
+        "role": str(payload.get("role", "learner")),
+    }
 
 
 def get_current_user(
@@ -98,3 +125,21 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return decode_access_token(raw_token)
+
+
+def get_admin_user(
+    creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+) -> Dict[str, Any]:
+    if not creds or not creds.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Platform admin authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    payload = decode_access_token(creds.credentials)
+    if payload.get("role") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Platform admin privileges required",
+        )
+    return payload

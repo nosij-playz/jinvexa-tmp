@@ -137,11 +137,15 @@ class MentoringAgent(BaseAgent):
         conv_info = self.get_conversation_info(conversation_id)
         
         # Get relevant content based on mode
-        self.log_reasoning("Loading context...", f"Loading {'all sessions' if mode == 'full' else 'session content'}", "thinking")
+        self.log_reasoning("Loading context...", f"Loading context for mode={mode}", "thinking")
         if mode == "full":
             # Mode 2: All sessions
             context_data = self._get_all_user_content(user_id)
             context_label = "All your learning sessions"
+        elif mode == "general":
+            # Mode 3: General AI Mentor (no specific session required)
+            context_data = {"topics": [], "phases": [], "content": ""}
+            context_label = "General AI Learning Mentor"
         else:
             # Mode 1: Specific session
             if not session_id:
@@ -212,7 +216,17 @@ class MentoringAgent(BaseAgent):
             "You are Jinvexa Mentor, an intelligent and caring AI learning mentor for the Jinvexa Learning Platform."
         )
         
-        prompt = f"""{base_instructions}
+        if mode == "general":
+            prompt = f"""{base_instructions}
+
+Mode: GENERAL - {context_label}
+
+## Guidance
+- Answer the learner's questions clearly, concisely, and encouragingly.
+- Use simple examples, analogies, and structured Markdown when helpful.
+- Suggest practical next study steps or follow-up questions when appropriate."""
+        else:
+            prompt = f"""{base_instructions}
 
 Mode: {mode.upper()} - {context_label}
 
@@ -224,8 +238,8 @@ Content Summary:
 {content_summary}
 
 ## Important Notes
-- You ONLY have knowledge about the course content provided above
-- If asked about something outside this scope, politely redirect to the course"""
+- Prioritize the course content provided above
+- If asked about something outside this scope, answer briefly if helpful and gently guide back to the course"""
         
         return prompt
 

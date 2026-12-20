@@ -1,0 +1,240 @@
+[
+  {
+    "course_slug": "rag-applications-python-vector-db",
+    "main_topic": "Building RAG Applications with Python and Vector Databases",
+    "category": "AI & LLMs",
+    "level": "intermediate",
+    "is_free_catalog": true,
+    "mode": "goal",
+    "goal": "Build a working retrieval-augmented generation pipeline in Python that ingests documents, retrieves relevant passages from a vector database, and answers questions with grounded citations.",
+    "estimated_time_hours": 8,
+    "tags": ["rag", "embeddings", "vector-database", "python", "retrieval"],
+    "knowledge_graph": {
+      "nodes": {
+        "rag_motivation": {"id": "rag_motivation", "name": "Why Retrieval-Augmented Generation", "description": "The limits of context stuffing and when retrieval is the right answer.", "difficulty": "beginner"},
+        "embeddings": {"id": "embeddings", "name": "Embeddings", "description": "Mapping text to vectors so semantic similarity becomes a distance measurement.", "difficulty": "beginner"},
+        "chunking": {"id": "chunking", "name": "Chunking Strategies", "description": "Splitting documents into retrievable units without destroying meaning.", "difficulty": "intermediate"},
+        "vector_search": {"id": "vector_search", "name": "Vector Similarity Search", "description": "Storing vectors and querying nearest neighbours with cosine similarity.", "difficulty": "intermediate"},
+        "retrieval_pipeline": {"id": "retrieval_pipeline", "name": "The Retrieval Pipeline", "description": "End-to-end ingest, embed, store, query, and assemble context.", "difficulty": "intermediate"},
+        "reranking": {"id": "reranking", "name": "Reranking", "description": "A second-stage model that reorders retrieved candidates by relevance.", "difficulty": "advanced"},
+        "grounded_generation": {"id": "grounded_generation", "name": "Grounded Generation", "description": "Prompting the model to answer only from retrieved context and cite sources.", "difficulty": "intermediate"},
+        "rag_evaluation": {"id": "rag_evaluation", "name": "RAG Evaluation", "description": "Measuring retrieval quality and answer faithfulness separately.", "difficulty": "advanced"}
+      },
+      "edges": {
+        "embeddings": ["rag_motivation"],
+        "chunking": ["embeddings"],
+        "vector_search": ["embeddings"],
+        "retrieval_pipeline": ["chunking", "vector_search"],
+        "grounded_generation": ["retrieval_pipeline"],
+        "reranking": ["retrieval_pipeline"],
+        "rag_evaluation": ["grounded_generation", "reranking"]
+      }
+    },
+    "roadmap": [
+      {"phase_number": 1, "title": "Module 1: Embeddings and the Retrieval Problem", "description": "Understand why retrieval exists and how text becomes searchable vectors.", "topics": ["Why RAG Exists: The Limits of Context Stuffing", "Embeddings: Turning Text into Meaning Vectors"], "estimated_hours": 3},
+      {"phase_number": 2, "title": "Module 2: Building the Retrieval Pipeline", "description": "Split documents meaningfully and store them for fast semantic search.", "topics": ["Chunking Strategies That Preserve Meaning", "Vector Databases and Similarity Search"], "estimated_hours": 3},
+      {"phase_number": 3, "title": "Module 3: Grounded Generation and Hardening", "description": "Answer from retrieved evidence, cite it, and measure whether the system works.", "topics": ["Grounded Prompting and Citations", "Evaluating and Hardening Your RAG System"], "estimated_hours": 2}
+    ],
+    "lessons": [
+      {
+        "order": 1,
+        "phase": "Module 1: Embeddings and the Retrieval Problem",
+        "phase_number": 1,
+        "topic": "Why RAG Exists: The Limits of Context Stuffing",
+        "content_type": "female_voice",
+        "gender": "female",
+        "duration_minutes": 8,
+        "markdown_content": "## Why RAG Exists\n\nRetrieval-augmented generation is a simple idea with a lot of engineering behind it: instead of hoping the model remembers a fact, you look the fact up and hand it to the model.\n\n### The failure of context stuffing\n\n1. **Context limits.** Even large windows are finite, and your whole corpus is usually far larger.\n2. **Cost.** You pay for every token on every request.\n3. **Lost in the middle.** Facts buried in the centre of a huge prompt are recalled less reliably.\n4. **Freshness.** Documents change. The model's weights do not.\n\n### What RAG changes\n\n- **Freshness** - update a document, and the next query sees it.\n- **Attribution** - you can point to the passage that justified the answer.\n- **Access control** - you can filter what a given user is allowed to retrieve.\n\n| Stage | Input | Output |\n|---|---|---|\n| Ingest | Raw files | Clean text |\n| Chunk | Clean text | Passages |\n| Embed | Passages | Vectors |\n| Store | Vectors + text | Searchable index |\n| Retrieve | User query | Top-k passages |\n| Generate | Query + passages | Cited answer |\n\n### Key takeaways\n\n1. RAG is the right tool for facts, freshness, and attribution, not for teaching style or skills.\n2. Context stuffing fails on limits, cost, long-context recall, and freshness.\n3. Every stage of the pipeline is a place where quality can be lost, so measure them separately.",
+        "audio_script": "Welcome to this course on building retrieval augmented generation systems. In this first lesson we answer a basic question. Why does RAG exist at all? Instead of hoping a language model remembers a fact, you look the fact up and hand it to the model. Naive context stuffing fails because context windows are finite, cost scales with every token, facts buried in the middle are recalled less reliably, and documents change while model weights stay frozen. RAG separates knowledge from reasoning, giving you freshness, attribution, and access control. The six stages are ingest, chunk, embed, store, retrieve, and generate. Remember that RAG is for facts and provenance, not for teaching tone or new skills."
+      },
+      {
+        "order": 2,
+        "phase": "Module 1: Embeddings and the Retrieval Problem",
+        "phase_number": 1,
+        "topic": "Embeddings: Turning Text into Meaning Vectors",
+        "content_type": "text",
+        "gender": "male",
+        "duration_minutes": 9,
+        "markdown_content": "## Embeddings: Turning Text into Meaning Vectors\n\nAn embedding is a fixed-length list of numbers that represents the meaning of a piece of text. Two pieces of text with similar meaning get similar vectors, even if they share no words.\n\n```python\nimport numpy as np\n\ndef cosine(a, b):\n    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))\n```\n\n### Critical rules\n\n- **One model for ingest and query.** Vectors from different models live in incompatible spaces.\n- **Embeddings are frozen.** If you change the model, you must re-embed the entire corpus.\n- **Normalization matters.** Store vectors with the same normalization you used to compute similarity.\n- **Dimensions cost memory.** A 1,536-dimension float32 vector is about 6 KB.\n\n### Key takeaways\n\n1. Embeddings place text on a meaning map where distance approximates semantic similarity.\n2. Always use the same model and normalization for documents and queries.\n3. Combine vector similarity with metadata filters, because embeddings know nothing about recency or permissions.",
+        "audio_script": ""
+      },
+      {
+        "order": 3,
+        "phase": "Module 2: Building the Retrieval Pipeline",
+        "phase_number": 2,
+        "topic": "Chunking Strategies That Preserve Meaning",
+        "content_type": "male_voice",
+        "gender": "male",
+        "duration_minutes": 9,
+        "markdown_content": "## Chunking Strategies\n\nChunking is the most underrated decision in a RAG system. The sweet spot for most prose is 300 to 800 tokens with 10 to 20 percent overlap.\n\n```python\ndef fixed_chunks(text, size=600, overlap=80):\n    words = text.split()\n    step = size - overlap\n    for i in range(0, len(words), step):\n        yield \" \".join(words[i:i + size])\n```\n\n| Strategy | Best for | Weakness |\n|---|---|---|\n| Fixed size + overlap | Uniform prose, transcripts | Ignores structure |\n| Structure-aware | Docs, wikis, manuals | Fails on unstructured text |\n| Contextual headers | Hierarchical policies | Extra tokens per chunk |\n| Semantic (topic-shift) | Long essays | Slower, needs tuning |\n\n### Key takeaways\n\n1. Chunk size balances context loss against embedding dilution; 300 to 800 tokens is a good default.\n2. Prefer structure-aware splitting and add a breadcrumb header when meaning is hierarchical.\n3. Always attach metadata at ingest, because filters and citations depend on it.",
+        "audio_script": "In this lesson we tackle chunking, the most underrated decision in any retrieval system. You cannot retrieve what you never stored. Chunks that are too small lose context, while chunks that are too large dilute the embedding across twenty topics. For most prose, aim for three hundred to eight hundred tokens with ten to twenty percent overlap. Prefer structure aware splitting on headings and paragraphs, and prepend a breadcrumb header like policy manual, refunds, time limits. Always attach metadata like source file, heading, page, and access control tags at ingest time."
+      },
+      {
+        "order": 4,
+        "phase": "Module 2: Building the Retrieval Pipeline",
+        "phase_number": 2,
+        "topic": "Vector Databases and Similarity Search",
+        "content_type": "text",
+        "gender": "female",
+        "duration_minutes": 10,
+        "markdown_content": "## Vector Databases and Similarity Search\n\nEvery vector store supports three primitives: **Upsert**, **Query**, and **Filter**.\n\n| Scale | Practical choice |\n|---|---|\n| Under 100k vectors | NumPy or SQLite with an extension |\n| 100k to 10M | FAISS, pgvector, or Chroma |\n| Over 10M, multi-tenant | Managed store such as Pinecone, Qdrant, or Weaviate |\n\n```python\ndef rrf(vec_rank, kw_rank, k=60):\n    scores = {}\n    for r, doc in enumerate(vec_rank):\n        scores[doc] = scores.get(doc, 0) + 1 / (k + r)\n    for r, doc in enumerate(kw_rank):\n        scores[doc] = scores.get(doc, 0) + 1 / (k + r)\n    return sorted(scores, key=scores.get, reverse=True)\n```\n\n### Key takeaways\n\n1. Every vector store offers upsert, query, and metadata filter; choose by scale and operations.\n2. Use exact search at small scale and an ANN index beyond roughly one hundred thousand vectors.\n3. Hybrid vector plus keyword search with rank fusion handles both paraphrase and exact-match queries.",
+        "audio_script": ""
+      },
+      {
+        "order": 5,
+        "phase": "Module 3: Grounded Generation and Hardening",
+        "phase_number": 3,
+        "topic": "Grounded Prompting and Citations",
+        "content_type": "female_voice",
+        "gender": "female",
+        "duration_minutes": 9,
+        "markdown_content": "## Grounded Prompting and Citations\n\nA reliable grounded prompt has four parts: a strict instruction to use only the context, a numbered context block, an explicit refusal string, and a citation requirement.\n\n```text\n### INSTRUCTION\nAnswer the question using ONLY the numbered context below.\nIf the context does not contain the answer, reply exactly:\n\"I could not find this in the provided documents.\"\n```\n\n### Key takeaways\n\n1. Grounding requires an explicit use-only instruction, numbered context, and a fixed refusal string.\n2. Validate citations in code so ungrounded answers can be detected and rejected.\n3. Gate retrieval with a similarity threshold or reranker, because nearest neighbours always exist even when nothing is relevant.",
+        "audio_script": "Now that we can retrieve passages, we come to grounded generation. Use a strict instruction to answer only from the provided context, number every passage so citations are possible, define an exact refusal string for missing answers, and require citations in the output format. Always validate citations in code, and gate retrieval with a similarity threshold or reranker because nearest neighbours always exist even when nothing in your index is relevant."
+      },
+      {
+        "order": 6,
+        "phase": "Module 3: Grounded Generation and Hardening",
+        "phase_number": 3,
+        "topic": "Evaluating and Hardening Your RAG System",
+        "content_type": "text",
+        "gender": "male",
+        "duration_minutes": 10,
+        "markdown_content": "## Evaluating and Hardening Your RAG System\n\nA RAG system has two failure surfaces: **retrieval** and **generation**. Measure both separately.\n\n| Symptom | Likely cause | Fix |\n|---|---|---|\n| Low Recall@5 | Chunking too small, wrong embedding model | Re-chunk, add hybrid search |\n| Good recall, bad answers | Context not used, prompt too loose | Tighten grounding prompt, cap context |\n| Good answers, wrong citations | Citation prompt weak | Validate citations, require IDs |\n| Answers irrelevant questions | No relevance gate | Add threshold or reranker |\n\n### Key takeaways\n\n1. Evaluate retrieval and generation with separate metrics, starting with Recall@k.\n2. Refusal correctness is a first-class metric, not an afterthought.\n3. Version the index and log retrieved chunks so every failure is reproducible.",
+        "audio_script": ""
+      }
+    ],
+    "assignment": {
+      "difficulty": "intermediate",
+      "mcq": [
+        {"id": "mcq_1", "question": "Your RAG system retrieves relevant chunks but still hallucinates. Which prompt change most directly addresses this?", "options": ["Increase the number of retrieved chunks to twenty", "Add a strict instruction to answer only from the numbered context with a fixed refusal string", "Switch to a larger embedding model", "Increase the chunk overlap to fifty percent"], "correct_answer": 1},
+        {"id": "mcq_2", "question": "Why is Recall@k considered the most important retrieval metric?", "options": ["It measures latency of the vector database", "If a relevant chunk is not retrieved, no generation strategy can recover the answer", "It is the only metric that does not require labelled data", "It correlates directly with token cost"], "correct_answer": 1},
+        {"id": "mcq_3", "question": "You ingest documents with embedding model A, then switch to model B for queries. What happens?", "options": ["Retrieval quality improves because the newer model is better", "Cosine similarity between incompatible vector spaces becomes meaningless, so retrieval breaks", "The vector database automatically re-embeds the corpus", "Only the query embedding is affected, and results stay the same"], "correct_answer": 1},
+        {"id": "mcq_4", "question": "Which chunking approach best preserves meaning in a hierarchical policy manual?", "options": ["Fixed 100-token chunks with no overlap", "Structure-aware splitting on headings with a breadcrumb header prepended", "Splitting every sentence into its own chunk", "Embedding the entire manual as one chunk"], "correct_answer": 1},
+        {"id": "mcq_5", "question": "Retrieval returns five chunks, none of which answer the question, but the model responds anyway with high confidence. What is the best fix?", "options": ["Lower the temperature to zero", "Add a relevance gate such as a similarity threshold or reranker before generation", "Ask the model to be more concise", "Increase k to fifteen"], "correct_answer": 1}
+      ],
+      "written": [
+        {"id": "written_1", "question": "A colleague reports that their RAG system gives good answers for simple questions but fails on questions requiring information from two different sections of a manual. Diagnose the most likely causes and propose two concrete changes with a way to verify each.", "rubric": "Identify cross-section context loss, low k, or aggregation failure; propose contextual breadcrumb headers, overlap, increasing k with deduplication, or synthesis prompting; verify via Recall@k and faithfulness checks."},
+        {"id": "written_2", "question": "Design an evaluation plan for a RAG system that answers questions about internal HR policy. List the metrics you would track, why each matters, and the procedure you would follow when a new document version is published.", "rubric": "Cover retrieval metrics (Recall@k, context precision), generation metrics (faithfulness, answer relevance, refusal correctness), index versioning, re-running evals against baseline, and logging retrieved chunks."}
+      ]
+    }
+  },
+  {
+    "course_slug": "llm-app-development-tool-calling",
+    "main_topic": "LLM Application Development with the Chat Completions API and Tool Calling",
+    "category": "AI & LLMs",
+    "level": "intermediate",
+    "is_free_catalog": true,
+    "mode": "goal",
+    "goal": "Build a production-ready Python application that calls an LLM API with streaming, structured JSON output, and function calling, and handles rate limits, retries, and cost tracking correctly.",
+    "estimated_time_hours": 8,
+    "tags": ["openai-api", "tool-calling", "python", "streaming", "production"],
+    "knowledge_graph": {
+      "nodes": {
+        "api_basics": {"id": "api_basics", "name": "LLM API Basics", "description": "Keys, endpoints, request and response shapes, and token accounting.", "difficulty": "beginner"},
+        "message_roles": {"id": "message_roles", "name": "Messages and Roles", "description": "System, user, and assistant message structure and conversation state.", "difficulty": "beginner"},
+        "streaming": {"id": "streaming", "name": "Streaming Responses", "description": "Consuming server-sent token events for responsive interfaces.", "difficulty": "intermediate"},
+        "json_mode": {"id": "json_mode", "name": "Structured JSON Output", "description": "Requesting schema-constrained output and validating it in code.", "difficulty": "intermediate"},
+        "function_calling": {"id": "function_calling", "name": "Function Calling", "description": "Declaring tools so the model can request your code to run.", "difficulty": "intermediate"},
+        "tool_loop": {"id": "tool_loop", "name": "The Tool Execution Loop", "description": "Running requested tools, returning results, and looping until completion.", "difficulty": "advanced"},
+        "error_handling": {"id": "error_handling", "name": "Retries and Rate Limits", "description": "Backoff, idempotency, and graceful failure on API errors.", "difficulty": "intermediate"},
+        "observability": {"id": "observability", "name": "Cost, Latency, and Observability", "description": "Tracking tokens, latency, and failures across calls.", "difficulty": "advanced"}
+      },
+      "edges": {
+        "message_roles": ["api_basics"],
+        "streaming": ["message_roles"],
+        "json_mode": ["message_roles"],
+        "function_calling": ["json_mode"],
+        "tool_loop": ["function_calling"],
+        "error_handling": ["api_basics"],
+        "observability": ["streaming", "tool_loop", "error_handling"]
+      }
+    },
+    "roadmap": [
+      {"phase_number": 1, "title": "Module 1: Talking to the API", "description": "Make your first successful call and understand the message structure that everything else builds on.", "topics": ["Your First Chat Completion Request", "Messages, Roles, and Conversation State"], "estimated_hours": 2},
+      {"phase_number": 2, "title": "Module 2: Structured and Tool-Aware Output", "description": "Constrain responses to valid JSON and let the model invoke your functions.", "topics": ["JSON Mode and Schema Validation", "Function Calling: Letting the Model Use Your Code"], "estimated_hours": 3},
+      {"phase_number": 3, "title": "Module 3: Shipping a Reliable Feature", "description": "Make the application fast, resilient, affordable, and observable.", "topics": ["Streaming, Retries, and Rate Limits", "Cost, Latency, and Observability"], "estimated_hours": 3}
+    ],
+    "lessons": [
+      {
+        "order": 1,
+        "phase": "Module 1: Talking to the API",
+        "phase_number": 1,
+        "topic": "Your First Chat Completion Request",
+        "content_type": "male_voice",
+        "gender": "male",
+        "duration_minutes": 8,
+        "markdown_content": "## Your First Chat Completion Request\n\nEvery LLM application reduces to a loop that sends messages and reads a reply.\n\n```python\nresponse = client.chat.completions.create(\n    model=\"gpt-4o-mini\",\n    messages=[\n        {\"role\": \"system\", \"content\": \"You are a concise technical assistant.\"},\n        {\"role\": \"user\", \"content\": \"Explain idempotency in one sentence.\"},\n    ],\n    temperature=0.2,\n    max_tokens=120,\n)\n```\n\n| Field | Meaning | Practical guidance |\n|---|---|---|\n| `model` | Which model serves the request | Pin a version for reproducibility |\n| `messages` | Conversation so far | Roles shape behavior |\n| `temperature` | Sampling randomness | 0 to 0.3 for extraction, 0.7 for drafting |\n| `max_tokens` | Hard cap on the reply | Always set it |\n| `usage` | Token accounting | Log on every call |\n\n### Key takeaways\n\n1. A chat completion call takes a model, a message list, and sampling parameters.\n2. Always set `max_tokens` and inspect `finish_reason` before trusting the content.\n3. Load API keys from Vault or the environment and log token usage on every call.",
+        "audio_script": "Welcome to this course on building applications with the language model API. Every LLM application reduces to a loop that sends messages and reads a reply. Create your client using a secret from your environment or vault, never hard coded. Always pin the model version, set max tokens to prevent runaway bills, inspect finish reason to detect truncation, and log prompt and completion token usage on every call."
+      },
+      {
+        "order": 2,
+        "phase": "Module 1: Talking to the API",
+        "phase_number": 1,
+        "topic": "Messages, Roles, and Conversation State",
+        "content_type": "text",
+        "gender": "female",
+        "duration_minutes": 8,
+        "markdown_content": "## Messages, Roles, and Conversation State\n\nThe API is stateless. You own conversation state entirely through `system`, `user`, and `assistant` messages.\n\n```python\ndef trim(history, max_turns=12):\n    system = history[:1]\n    rest = history[1:]\n    return system + rest[-max_turns:]\n```\n\n### Key takeaways\n\n1. The API is stateless; store and replay conversation history server-side.\n2. Every turn adds to every future request, so use sliding windows or summarization to bound cost.\n3. Validate message roles and lengths on every call.",
+        "audio_script": ""
+      },
+      {
+        "order": 3,
+        "phase": "Module 2: Structured and Tool-Aware Output",
+        "phase_number": 2,
+        "topic": "JSON Mode and Schema Validation",
+        "content_type": "text",
+        "gender": "male",
+        "duration_minutes": 9,
+        "markdown_content": "## JSON Mode and Schema Validation\n\nWhen model output feeds code rather than a human, constrain it to a typed schema and validate it in your own code.\n\n```python\nfrom pydantic import BaseModel\nfrom typing import Literal\n\nclass Ticket(BaseModel):\n    category: Literal[\"billing\", \"technical\", \"account\", \"unknown\"]\n    summary: str\n    urgent: bool\n```\n\n### Key takeaways\n\n1. Use schema-constrained output when available, and validate again in code.\n2. Enums and flat schemas eliminate the most common failure modes.\n3. Check `finish_reason` and refusal state before blaming parsing.",
+        "audio_script": ""
+      },
+      {
+        "order": 4,
+        "phase": "Module 2: Structured and Tool-Aware Output",
+        "phase_number": 2,
+        "topic": "Function Calling: Letting the Model Use Your Code",
+        "content_type": "female_voice",
+        "gender": "female",
+        "duration_minutes": 10,
+        "markdown_content": "## Function Calling\n\nThe model never runs your code. It emits a structured request saying which function to call with which arguments; your code executes it and feeds the result back.\n\n```python\nmessages.append(msg)\nmessages.append({\n    \"role\": \"tool\",\n    \"tool_call_id\": msg.tool_calls[0].id,\n    \"content\": json.dumps(result),\n})\n```\n\n### Key takeaways\n\n1. The model requests tool calls; your code executes them and returns results.\n2. Always append the assistant tool-call message and the matching tool result message.\n3. Validate every argument and keep tool results small and structured.",
+        "audio_script": "Function calling turns a text generator into something that can act safely. Remember the golden rule: the model never runs your code. It emits a JSON request with a function name and arguments, your code validates and executes it, and then you append both the assistant tool call message and the matching tool result message with its tool call ID before calling the model again."
+      },
+      {
+        "order": 5,
+        "phase": "Module 3: Shipping a Reliable Feature",
+        "phase_number": 3,
+        "topic": "Streaming, Retries, and Rate Limits",
+        "content_type": "text",
+        "gender": "male",
+        "duration_minutes": 9,
+        "markdown_content": "## Streaming, Retries, and Rate Limits\n\nRetry only transient errors (`429`, `500`, `503`, timeouts) with exponential backoff and jitter. Never blindly retry `400` or `401` errors.\n\n### Key takeaways\n\n1. Stream responses for perceived speed, and handle errors that arrive after partial output.\n2. Retry only transient failures with exponential backoff and jitter.\n3. Track request (RPM) and token (TPM) rate limits separately, and make side-effecting tools idempotent.",
+        "audio_script": ""
+      },
+      {
+        "order": 6,
+        "phase": "Module 3: Shipping a Reliable Feature",
+        "phase_number": 3,
+        "topic": "Cost, Latency, and Observability",
+        "content_type": "female_voice",
+        "gender": "female",
+        "duration_minutes": 9,
+        "markdown_content": "## Cost, Latency, and Observability\n\nLog request ID, model version, prompt/completion tokens, time to first token, total latency, tool calls, finish reason, and outcome — without logging raw PII.\n\n### Key takeaways\n\n1. Log request ID, model, tokens, latency, finish reason, and outcome for every call.\n2. Cost hides in history, tool results, retries, and over-provisioned models.\n3. Optimize time to first token and p95 latency, and route simple work to smaller models.",
+        "audio_script": "A feature that is correct but slow or expensive will be turned off. Track request ID, model version, prompt and completion tokens, time to first token, total latency, finish reason, and outcome on every call. Cost hides in replayed history, huge tool results, retries, and using oversized models for simple tasks. Trim prompts aggressively and monitor p95 latency."
+      }
+    ],
+    "assignment": {
+      "difficulty": "intermediate",
+      "mcq": [
+        {"id": "mcq_1", "question": "In function calling, what does the model actually do when it decides to use a tool?", "options": ["It executes the function in a sandboxed environment", "It returns a structured request containing a function name and JSON arguments for your code to execute", "It writes the function implementation and runs it", "It queries a built-in tool registry hosted by the provider"], "correct_answer": 1},
+        {"id": "mcq_2", "question": "After your code executes a tool, what must be appended to the message list before the next call?", "options": ["Only a user message with the result", "The assistant message containing the tool call, followed by a tool message with the matching tool_call_id", "A system message describing the tool result", "Nothing; the API retains tool state automatically"], "correct_answer": 1},
+        {"id": "mcq_3", "question": "Which HTTP error should you NOT blindly retry?", "options": ["429 Too Many Requests", "500 Internal Server Error", "503 Service Unavailable", "401 Unauthorized"], "correct_answer": 3},
+        {"id": "mcq_4", "question": "Why does cost grow faster than linearly in a long conversation?", "options": ["The model gets slower with more turns", "The entire prior message history is re-sent as prompt tokens on every request", "Streaming duplicates tokens", "Tool calls are billed at a higher rate"], "correct_answer": 1},
+        {"id": "mcq_5", "question": "A response with `finish_reason` set to `length` most likely indicates what?", "options": ["The model refused the request", "The output hit the `max_tokens` cap and is truncated", "The API rate limit was exceeded", "The prompt exceeded the context window"], "correct_answer": 1}
+      ],
+      "written": [
+        {"id": "written_1", "question": "Describe the complete tool execution loop for an assistant that can look up order status and issue refunds. Explain the message sequence, where validation happens, and how you would prevent a refund from being issued twice if a retry occurs.", "rubric": "Describe initial call, assistant tool_calls, execution in code, tool message with tool_call_id, loop termination, validation before execution, idempotency keys, and iteration cap."},
+        {"id": "written_2", "question": "Your LLM feature has p50 latency of 2 seconds but p95 latency of 25 seconds, and the monthly bill is three times the estimate. Outline your investigation and the specific fixes you would try, in priority order.", "rubric": "Recommend token/latency/retry instrumentation, identify drivers (long context, large tool results, retries, loops), propose trimming, routing, streaming, and retry caps, prioritized by impact."}
+      ]
+    }
+  }
+]

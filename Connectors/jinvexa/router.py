@@ -13,6 +13,8 @@ from Connectors.vault_client import vault_client
 from Connectors.jinvexa.AuthManager import AuthManager
 from Connectors.jinvexa.DataExtractor import DataExtract
 from Connectors.jinvexa.MemoryHandler import MemoryHandler
+from Connectors.jinvexa.curated_store import curated_store
+from Connectors.jinvexa.image_fetcher import fetch_topic_image
 from Connectors.jinvexa.db_config import postgres_db
 from Connectors.jinvexa.files_client import FilesContainerClient
 from Connectors.jinvexa.models.SessionMemory import SessionMemory
@@ -45,6 +47,13 @@ class TTSRequest(BaseModel):
     filename: str = "speech.mp3"
 
 
+class ImageFetchRequest(BaseModel):
+    topic: str
+    filename: Optional[str] = None
+    attempt: int = 0
+    exclude_sources: List[str] = []
+
+
 class AuthRequest(BaseModel):
     username: str
     password: str
@@ -60,6 +69,8 @@ class CreateSessionRequest(BaseModel):
     learning_plan: Optional[Dict[str, Any]] = None
     user_profile: Optional[Dict[str, Any]] = None
     initial_message: Optional[str] = None
+    session_id: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
 
 
 class UpdateSessionRequest(BaseModel):
@@ -206,6 +217,35 @@ async def synthesize_tts(req: TTSRequest) -> Dict[str, Any]:
             os.remove(tmp_path)
 
 
+@router.post("/images/fetch")
+def fetch_and_store_image(req: ImageFetchRequest) -> Dict[str, Any]:
+    """Fetch a real topic cover photograph and persist it in FILES (supports retry/exclude)."""
+    import hashlib
+    if not req.topic or len(req.topic.strip()) < 2:
+        raise HTTPException(status_code=400, detail="topic is required")
+    data, mime, source = fetch_topic_image(
+        req.topic.strip(),
+        attempt=req.attempt,
+        exclude_sources=req.exclude_sources,
+    )
+    ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/svg+xml": ".svg"}.get(mime, ".jpg")
+    base = Path(req.filename or "cover").stem
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in base).strip("_")[:80] or "cover"
+    final_name = f"{safe_name}{ext}"
+    stored_path = files_client.upload_bytes("images", final_name, data, content_type=mime)
+    return {
+        "file_path": stored_path,
+        "filename": final_name,
+        "mime_type": mime,
+        "content_type": mime,
+        "source": source,
+        "size": len(data),
+        "size_bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "attempt": req.attempt,
+    }
+
+
 # ==================== AUTH ====================
 
 @router.post("/auth/authenticate")
@@ -243,6 +283,8 @@ def create_session(req: CreateSessionRequest):
         learning_plan=req.learning_plan,
         user_profile=profile_obj,
         initial_message=req.initial_message,
+        session_id=req.session_id,
+        metadata=req.metadata,
     )
     return {"session": session.to_dict()}
 
@@ -462,3 +504,108 @@ def get_mentoring_user_content(user_id: str):
 @router.get("/mentoring/session-topic/{session_id}")
 def get_mentoring_session_topic(session_id: str):
     return {"topic": memory_handler.get_mentoring_session_topic(session_id)}
+
+
+# ==================== CURATED COURSES & AIRFLOW DAG RUNS ====================
+
+class CuratedCreateRequest(BaseModel):
+    title: str
+    description: str = ""
+    category: str = "General"
+    theme_suggestion: str = "topic focused"
+    start_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    document_path: Optional[str] = None
+    document_filename: Optional[str] = None
+    document_content: str = ""
+    created_by: Optional[str] = "admin"
+
+
+class CuratedUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    theme_suggestion: Optional[str] = None
+    start_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    document_path: Optional[str] = None
+    document_filename: Optional[str] = None
+    document_content: Optional[str] = None
+    status: Optional[str] = None
+    is_expired: Optional[bool] = None
+    doc_quality_status: Optional[str] = None
+    doc_quality_score: Optional[int] = None
+    doc_quality_report: Optional[Dict[str, Any]] = None
+    course_quality_status: Optional[str] = None
+    course_quality_score: Optional[int] = None
+    course_quality_report: Optional[Dict[str, Any]] = None
+    session_id: Optional[str] = None
+
+
+class ExpireCheckRequest(BaseModel):
+    as_of_date: Optional[str] = None
+
+
+class DagRunCreateRequest(BaseModel):
+    dag_id: str
+    dag_run_id: str
+    target_type: str = "batch"
+    target_id: str = ""
+    state: str = "success"
+    result_summary: Dict[str, Any] = {}
+    triggered_by: str = "airflow"
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+
+
+@router.get("/curated")
+def list_curated_courses(include_content: bool = False):
+    return {"curated_courses": curated_store.list_curated(include_content=include_content)}
+
+
+@router.get("/curated/{curated_id}")
+def get_curated_course(curated_id: str):
+    item = curated_store.get_curated(curated_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Curated course not found")
+    return item
+
+
+@router.post("/curated")
+def create_curated_course(req: CuratedCreateRequest):
+    return curated_store.create_curated(req.model_dump())
+
+
+@router.put("/curated/{curated_id}")
+def update_curated_course(curated_id: str, req: CuratedUpdateRequest):
+    patch = {k: v for k, v in req.model_dump().items() if v is not None}
+    updated = curated_store.update_curated(curated_id, patch)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Curated course not found")
+    return updated
+
+
+@router.delete("/curated/{curated_id}")
+def delete_curated_course(curated_id: str):
+    if not curated_store.delete_curated(curated_id):
+        raise HTTPException(status_code=404, detail="Curated course not found")
+    return {"status": "deleted", "id": curated_id}
+
+
+@router.post("/curated/expire-check")
+def run_curated_expire_check(req: ExpireCheckRequest):
+    result = curated_store.expire_overdue_curated(as_of_date=req.as_of_date)
+    # Evict expired sessions from MemoryHandler in-memory cache so UI sees Course Expired immediately
+    for sid in result.get("affected_sessions", []):
+        memory_handler._cache.pop(sid, None)
+    return result
+
+
+@router.post("/dag-runs")
+def log_dag_run(req: DagRunCreateRequest):
+    return curated_store.log_dag_run(req.model_dump())
+
+
+@router.get("/dag-runs")
+def list_dag_runs(dag_id: Optional[str] = None, limit: int = 50):
+    return {"dag_runs": curated_store.list_dag_runs(dag_id=dag_id, limit=limit)}
