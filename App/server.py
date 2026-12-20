@@ -15,6 +15,7 @@ if str(ROOT_DIR) not in sys.path:
 from App.vault_client import vault_client
 from App.jinvexa.security import get_cors_origins
 from App.jinvexa.router import router as jinvexa_router
+from App.jinvexa.org_router import router as jinvexa_org_router
 
 vault_client.wait_until_ready(max_wait_seconds=30)
 
@@ -33,6 +34,7 @@ app.add_middleware(
 )
 
 app.include_router(jinvexa_router)
+app.include_router(jinvexa_org_router)
 
 
 def _probe(url: str) -> dict:
@@ -49,6 +51,7 @@ def health():
     files_url = services.get("FILES_SERVICE_URL") or os.environ.get("FILES_SERVICE_URL") or "http://files:8003"
     conn_url = services.get("CONNECTORS_SERVICE_URL") or os.environ.get("CONNECTORS_SERVICE_URL") or "http://connectors:8002"
     agents_url = services.get("AGENTS_SERVICE_URL") or os.environ.get("AGENTS_SERVICE_URL") or "http://agents:8001"
+    vectors_url = services.get("VECTORS_SERVICE_URL") or os.environ.get("VECTORS_SERVICE_URL") or "http://vectors:8004"
     return {
         "status": "ok",
         "service": "app",
@@ -58,5 +61,6 @@ def health():
             "files": _probe(files_url),
             "connectors": _probe(conn_url),
             "agents": _probe(agents_url),
+            "vectors": _probe(vectors_url),
         },
     }

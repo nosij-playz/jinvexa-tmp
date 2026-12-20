@@ -22,6 +22,7 @@ from App.jinvexa.graphs_client import graphs_client
 from App.jinvexa.security import (
     create_access_token,
     get_admin_user,
+    get_any_admin_user,
     get_current_user,
     verify_platform_admin,
 )
@@ -160,13 +161,48 @@ class ModelSelectRequest(BaseModel):
 async def login(req: AuthCredentialsRequest):
     auth = _auth_client()
     user_id = await _run_sync(auth.authenticate, req.username, req.password)
-    if not user_id:
+    if user_id:
+        token = create_access_token(user_id=user_id, username=req.username, role="learner")
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user": {"user_id": str(user_id), "username": req.username, "role": "learner", "org_id": None},
+        }
+    # Unified learner login: also check organisation learner memberships
+    def _org_learner_auth():
+        r = requests.post(
+            f"{CONNECTORS_BASE}/org/auth/authenticate",
+            json={"username": req.username, "password": req.password, "allowed_roles": ["learner"]},
+            timeout=10,
+        )
+        return r.json() if r.status_code == 200 else None
+
+    member = await _run_sync(_org_learner_auth)
+    if not member:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
-    token = create_access_token(user_id=user_id, username=req.username)
+    token = create_access_token(
+        user_id=member["user_id"],
+        username=member["username"],
+        role="learner",
+        extra_claims={
+            "org_id": member["org_id"],
+            "org_name": member.get("org_name", ""),
+            "membership_id": member["id"],
+            "category": member.get("category", "employee"),
+        },
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {"user_id": str(user_id), "username": req.username},
+        "user": {
+            "user_id": member["user_id"],
+            "username": member["username"],
+            "role": "learner",
+            "org_id": member["org_id"],
+            "org_name": member.get("org_name", ""),
+            "membership_id": member["id"],
+            "category": member.get("category", "employee"),
+        },
     }
 
 
@@ -683,30 +719,76 @@ async def select_model(req: ModelSelectRequest, current_user: Dict[str, Any] = D
 
 @router.post("/admin/login")
 async def admin_login(req: AuthCredentialsRequest):
-    if not verify_platform_admin(req.username, req.password):
+    # 1. Platform Admin (jinvexa-admin)
+    if verify_platform_admin(req.username, req.password):
+        token = create_access_token(
+            user_id="platform-admin",
+            username=req.username.strip(),
+            role="admin",
+            expires_hours=24,
+        )
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "admin": {
+                "user_id": "platform-admin",
+                "username": req.username.strip(),
+                "role": "admin",
+                "org_id": None,
+                "org_name": None,
+            },
+        }
+
+    # 2. Unified Admin Panel: Organisation Main Admin, Sub Admin & Org Viewer
+    def _org_admin_auth():
+        r = requests.post(
+            f"{CONNECTORS_BASE}/org/auth/authenticate",
+            json={
+                "username": req.username,
+                "password": req.password,
+                "allowed_roles": ["org_main_admin", "org_sub_admin", "org_viewer"],
+            },
+            timeout=10,
+        )
+        return r.json() if r.status_code == 200 else None
+
+    member = await _run_sync(_org_admin_auth)
+    if not member:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid platform admin credentials",
+            detail="Invalid admin credentials",
         )
     token = create_access_token(
-        user_id="platform-admin",
-        username=req.username.strip(),
-        role="admin",
+        user_id=member["user_id"],
+        username=member["username"],
+        role=member["role"],
         expires_hours=24,
+        extra_claims={
+            "org_id": member["org_id"],
+            "org_name": member.get("org_name", ""),
+            "membership_id": member["id"],
+            "scope_unit_ids": member.get("scope_unit_ids") or [],
+            "scope_group_ids": member.get("scope_group_ids") or [],
+        },
     )
     return {
         "access_token": token,
         "token_type": "bearer",
         "admin": {
-            "user_id": "platform-admin",
-            "username": req.username.strip(),
-            "role": "admin",
+            "user_id": member["user_id"],
+            "username": member["username"],
+            "role": member["role"],
+            "org_id": member["org_id"],
+            "org_name": member.get("org_name", ""),
+            "membership_id": member["id"],
+            "scope_unit_ids": member.get("scope_unit_ids") or [],
+            "scope_group_ids": member.get("scope_group_ids") or [],
         },
     }
 
 
 @router.get("/admin/me")
-async def admin_me(current_admin: Dict[str, Any] = Depends(get_admin_user)):
+async def admin_me(current_admin: Dict[str, Any] = Depends(get_any_admin_user)):
     return {"admin": current_admin}
 
 

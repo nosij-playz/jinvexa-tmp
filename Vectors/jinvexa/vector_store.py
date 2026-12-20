@@ -58,9 +58,18 @@ class VectorStore:
             chunk_text TEXT NOT NULL,
             embedding DOUBLE PRECISION[] NOT NULL,
             metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+            org_id TEXT,
+            doc_version INTEGER NOT NULL DEFAULT 1,
+            course_type TEXT,
+            audience_type TEXT,
             created_at TEXT NOT NULL
         );
+        ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS org_id TEXT;
+        ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS doc_version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS course_type TEXT;
+        ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS audience_type TEXT;
         CREATE INDEX IF NOT EXISTS idx_doc_chunks_doc_id ON doc_chunks(doc_id);
+        CREATE INDEX IF NOT EXISTS idx_doc_chunks_org_id ON doc_chunks(org_id);
         """
         last_err = None
         for _ in range(10):
@@ -82,11 +91,15 @@ class VectorStore:
         title: str,
         content: str,
         metadata: Dict[str, Any] | None = None,
+        org_id: str | None = None,
+        doc_version: int = 1,
+        course_type: str | None = None,
+        audience_type: str | None = None,
     ) -> Dict[str, Any]:
         self.ensure_tables()
         chunks = chunk_text(content)
         if not chunks:
-            return {"doc_id": doc_id, "chunks_indexed": 0, "model": MODEL_NAME}
+            return {"doc_id": doc_id, "chunks_indexed": 0, "model": MODEL_NAME, "org_id": org_id}
 
         embeddings = embed_texts(chunks)
         now = _now_iso()
@@ -94,38 +107,80 @@ class VectorStore:
 
         with self.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM doc_chunks WHERE doc_id = %s", (doc_id,))
+                if org_id:
+                    cur.execute("DELETE FROM doc_chunks WHERE doc_id = %s AND org_id = %s", (doc_id, org_id))
+                else:
+                    cur.execute("DELETE FROM doc_chunks WHERE doc_id = %s AND org_id IS NULL", (doc_id,))
                 for idx, (ctext, emb) in enumerate(zip(chunks, embeddings)):
                     cur.execute(
                         """
-                        INSERT INTO doc_chunks (doc_id, title, chunk_index, chunk_text, embedding, metadata, created_at)
-                        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s)
+                        INSERT INTO doc_chunks (
+                            doc_id, title, chunk_index, chunk_text, embedding, metadata,
+                            org_id, doc_version, course_type, audience_type, created_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)
                         """,
-                        (doc_id, title, idx, ctext, emb, meta_json, now),
+                        (doc_id, title, idx, ctext, emb, meta_json, org_id, doc_version, course_type, audience_type, now),
                     )
             conn.commit()
 
         return {
             "doc_id": doc_id,
+            "org_id": org_id,
             "title": title,
             "chunks_indexed": len(chunks),
             "embedding_dim": len(embeddings[0]) if embeddings else 0,
             "model": MODEL_NAME,
         }
 
-    def query_document(self, doc_id: str, question: str, top_k: int = 4) -> List[Dict[str, Any]]:
+    def query_document(
+        self,
+        doc_id: str | None,
+        question: str,
+        top_k: int = 4,
+        org_id: str | None = None,
+        doc_ids: List[str] | None = None,
+        course_type: str | None = None,
+        audience_type: str | None = None,
+    ) -> List[Dict[str, Any]]:
         self.ensure_tables()
         q_emb = embed_texts([question])[0]
+        clauses: List[str] = []
+        params: List[Any] = []
+
+        # Strict tenant isolation: org queries ONLY match org_id; personal queries ONLY match org_id IS NULL
+        if org_id:
+            clauses.append("org_id = %s")
+            params.append(org_id)
+        else:
+            clauses.append("org_id IS NULL")
+
+        if doc_id:
+            clauses.append("doc_id = %s")
+            params.append(doc_id)
+        elif doc_ids:
+            clauses.append("doc_id = ANY(%s)")
+            params.append(doc_ids)
+
+        if course_type:
+            clauses.append("course_type = %s")
+            params.append(course_type)
+        if audience_type:
+            clauses.append("audience_type = %s")
+            params.append(audience_type)
+
+        where_sql = " AND ".join(clauses)
         with self.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    """
-                    SELECT doc_id, title, chunk_index, chunk_text, embedding, metadata
+                    f"""
+                    SELECT doc_id, title, chunk_index, chunk_text, embedding, metadata,
+                           org_id, doc_version, course_type, audience_type
                     FROM doc_chunks
-                    WHERE doc_id = %s
-                    ORDER BY chunk_index ASC
+                    WHERE {where_sql}
+                    ORDER BY doc_id ASC, chunk_index ASC
                     """,
-                    (doc_id,),
+                    tuple(params),
                 )
                 rows = cur.fetchall()
 
@@ -135,7 +190,9 @@ class VectorStore:
             scored.append(
                 {
                     "doc_id": r["doc_id"],
+                    "org_id": r["org_id"],
                     "title": r["title"],
+                    "doc_version": r["doc_version"],
                     "chunk_index": r["chunk_index"],
                     "text": r["chunk_text"],
                     "score": round(score, 4),

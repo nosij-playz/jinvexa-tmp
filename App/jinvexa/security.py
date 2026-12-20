@@ -61,21 +61,22 @@ def create_access_token(
     username: str,
     expires_hours: int = 24,
     role: str = "learner",
+    extra_claims: Optional[Dict[str, Any]] = None,
 ) -> str:
     now = int(time.time())
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
-    payload = _b64url_encode(
-        json.dumps(
-            {
-                "sub": str(user_id),
-                "username": username,
-                "role": role,
-                "iat": now,
-                "exp": now + expires_hours * 3600,
-            },
-            separators=(",", ":"),
-        ).encode("utf-8")
-    )
+    claims: Dict[str, Any] = {
+        "sub": str(user_id),
+        "username": username,
+        "role": role,
+        "iat": now,
+        "exp": now + expires_hours * 3600,
+    }
+    if extra_claims:
+        for k, v in extra_claims.items():
+            if k not in ("sub", "iat", "exp"):
+                claims[k] = v
+    payload = _b64url_encode(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{header}.{payload}".encode("ascii")
     sig = hmac.new(get_jwt_secret().encode("utf-8"), signing_input, hashlib.sha256).digest()
     return f"{header}.{payload}.{_b64url_encode(sig)}"
@@ -110,6 +111,12 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         "user_id": str(payload["sub"]),
         "username": str(payload.get("username", "")),
         "role": str(payload.get("role", "learner")),
+        "org_id": payload.get("org_id"),
+        "org_name": payload.get("org_name"),
+        "membership_id": payload.get("membership_id"),
+        "category": payload.get("category"),
+        "scope_unit_ids": payload.get("scope_unit_ids") or [],
+        "scope_group_ids": payload.get("scope_group_ids") or [],
     }
 
 
@@ -137,9 +144,27 @@ def get_admin_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     payload = decode_access_token(creds.credentials)
-    if payload.get("role") != "admin":
+    if payload.get("role") not in ("admin", "platform_admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Platform admin privileges required",
+        )
+    return payload
+
+
+def get_any_admin_user(
+    creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+) -> Dict[str, Any]:
+    if not creds or not creds.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    payload = decode_access_token(creds.credentials)
+    if payload.get("role") not in ("admin", "platform_admin", "org_main_admin", "org_sub_admin", "org_viewer"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required",
         )
     return payload
