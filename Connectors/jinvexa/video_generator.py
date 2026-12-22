@@ -1,8 +1,25 @@
-"""Template-driven narrated chapter video renderer.
+"""White/light-theme animated motion-graphics video renderer for Jinvexa courses.
 
-The renderer never executes model-authored code. It extracts lesson sections,
-chooses a small visual template for each scene, and lets the supplied narration
-audio determine scene and caption timing.
+Renders crisp, eye-pleasing, editorial-quality 1280x720 H.264 MP4 learning videos
+using a pure white/alabaster canvas, soft ambient shadows, calm learning accents,
+and smooth frame-by-frame educational animations piped directly into FFmpeg:
+
+- `flow`: Sequential step cards that slide/fade in, draw connecting arrows, and
+  pulse a live data packet from step 1 -> 2 -> 3 with active spotlight elevation.
+- `network`: Layered system architecture with curved Bezier connections that draw
+  progressively and animate flowing signal dots from INPUT -> PROCESS -> OUTPUT.
+- `compare`: Symmetrical side-by-side comparison cards with a crisp circular VS
+  badge and staggered takeaway bullets.
+- `chart`: Clean gridlined bar chart with staggered upward growth, live count-up
+  percentage labels, and an animated emerald trend arrow.
+- `concept`: Editorial learning takeaway cards with geometric icon badges,
+  top color accents, and a gentle narration-synced active spotlight.
+
+Public API is strictly preserved:
+- `probe_audio_duration(audio_path)`
+- `ensure_minimum_audio_duration(audio_bytes)`
+- `plan_scenes(lesson_text, chapter_title, max_scenes=7)`
+- `render_chapter_video(lesson_text, course_title, chapter_title, audio_bytes, narration_duration_seconds=None)`
 """
 
 from __future__ import annotations
@@ -11,24 +28,93 @@ import math
 import re
 import subprocess
 import tempfile
-import textwrap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Sequence
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 WIDTH = 1280
 HEIGHT = 720
 FPS = 24
+RENDER_FPS = 15  # Smooth motion-graphics generation rate (encoded to 24 fps H.264)
 MIN_AUDIO_DURATION_SECONDS = 150.0
 MIN_VIDEO_DURATION_SECONDS = 180.0
+
+# 100% White / Light Editorial Learning Palette (eye-pleasing, WCAG AA contrast)
+BG_TOP = (255, 255, 255)          # Pure crisp white
+BG_BOTTOM = (244, 247, 252)       # Ultra-soft cool alabaster
+DOT_COLOR = (224, 232, 242)       # Subtle drafting dot grid
+AMBIENT_BLUE = (224, 239, 255)    # Soft top-right ice blue glow
+AMBIENT_TEAL = (221, 247, 242)    # Soft bottom-left mint glow
+
+INK_TITLE = (15, 23, 42)          # Slate 900
+INK_BODY = (51, 65, 85)           # Slate 700
+INK_MUTED = (100, 116, 139)       # Slate 500
+INK_FAINT = (148, 163, 184)       # Slate 400
+BORDER_LIGHT = (226, 232, 240)    # Slate 200
+BORDER_SUBTLE = (241, 245, 249)   # Slate 100
+WHITE = (255, 255, 255)
+
+# Calm, professional accent tokens
+ACCENT_BLUE = (0, 86, 210)        # Primary Jinvexa Cobalt
+ACCENT_BLUE_SOFT = (239, 246, 255)
+ACCENT_BLUE_RING = (191, 219, 254)
+
+ACCENT_TEAL = (13, 148, 136)      # Emerald Teal
+ACCENT_TEAL_SOFT = (240, 253, 250)
+ACCENT_TEAL_RING = (153, 246, 228)
+
+ACCENT_INDIGO = (79, 70, 229)     # Calm Indigo
+ACCENT_INDIGO_SOFT = (238, 242, 255)
+ACCENT_INDIGO_RING = (199, 210, 254)
+
+ACCENT_AMBER = (217, 119, 6)      # Warm Amber highlight
+ACCENT_AMBER_SOFT = (255, 251, 235)
+ACCENT_AMBER_RING = (253, 230, 138)
+
+PALETTE_CYCLE = [
+    (ACCENT_BLUE, ACCENT_BLUE_SOFT, ACCENT_BLUE_RING),
+    (ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING),
+    (ACCENT_INDIGO, ACCENT_INDIGO_SOFT, ACCENT_INDIGO_RING),
+    (ACCENT_AMBER, ACCENT_AMBER_SOFT, ACCENT_AMBER_RING),
+]
+
+
+def _clamp(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    return lo if value < lo else (hi if value > hi else value)
+
+
+def _ease_out_cubic(t: float) -> float:
+    t = _clamp(t)
+    return 1.0 - (1.0 - t) ** 3
+
+
+def _ease_out_back(t: float, overshoot: float = 1.35) -> float:
+    t = _clamp(t)
+    return 1.0 + (overshoot + 1.0) * (t - 1.0) ** 3 + overshoot * (t - 1.0) ** 2
+
+
+def _mix_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    t = _clamp(t)
+    return (
+        int(round(a[0] + (b[0] - a[0]) * t)),
+        int(round(a[1] + (b[1] - a[1]) * t)),
+        int(round(a[2] + (b[2] - a[2]) * t)),
+    )
+
+
+def _rgba(rgb: tuple[int, int, int], alpha: float) -> tuple[int, int, int, int]:
+    return (rgb[0], rgb[1], rgb[2], int(round(_clamp(alpha) * 255)))
 
 
 def probe_audio_duration(audio_path: Path) -> float:
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
+        [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path),
+        ],
         check=True, capture_output=True, text=True, timeout=30,
     )
     duration = float(probe.stdout.strip())
@@ -50,9 +136,12 @@ def ensure_minimum_audio_duration(audio_bytes: bytes) -> tuple[bytes, float, flo
         if original_duration >= MIN_AUDIO_DURATION_SECONDS:
             return audio_bytes, original_duration, original_duration
         subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-             "-af", f"apad=whole_dur={MIN_AUDIO_DURATION_SECONDS}", "-t", str(MIN_AUDIO_DURATION_SECONDS),
-             "-vn", "-codec:a", "libmp3lame", "-b:a", "96k", str(padded)],
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+                "-af", f"apad=whole_dur={MIN_AUDIO_DURATION_SECONDS}",
+                "-t", str(MIN_AUDIO_DURATION_SECONDS),
+                "-vn", "-codec:a", "libmp3lame", "-b:a", "96k", str(padded),
+            ],
             check=True, capture_output=True, text=True, timeout=120,
         )
         final_duration = probe_audio_duration(padded)
@@ -100,21 +189,33 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
 
     raw: list[Scene] = []
     for section_title, section_text in sections:
-        sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", _plain_text(section_text)) if part.strip()]
+        sentences = [
+            part.strip()
+            for part in re.split(r"(?<=[.!?])\s+", _plain_text(section_text))
+            if part.strip()
+        ]
         groups = [sentences[i:i + 3] for i in range(0, len(sentences), 3)] or [[section_text.strip()]]
         for group_index, group in enumerate(groups):
             narration = " ".join(group).strip()
             if not narration:
                 continue
-            title = section_title if group_index == 0 else (group[0][:70].rsplit(" ", 1)[0] if len(group[0]) > 70 else group[0])
+            title = (
+                section_title
+                if group_index == 0
+                else (
+                    group[0][:68].rsplit(" ", 1)[0]
+                    if len(group[0]) > 68
+                    else group[0]
+                )
+            )
             lowered = narration.lower()
-            if any(word in lowered for word in ("step", "process", "first", "then", "sequence", "workflow")):
+            if any(word in lowered for word in ("step", "process", "first", "then", "sequence", "workflow", "pipeline")):
                 visual = "flow"
-            elif any(word in lowered for word in ("network", "neuron", "layer", "connect", "architecture")):
+            elif any(word in lowered for word in ("network", "neuron", "layer", "connect", "architecture", "system", "node")):
                 visual = "network"
-            elif any(word in lowered for word in ("compare", "versus", "difference", "whereas", "while")):
+            elif any(word in lowered for word in ("compare", "versus", "vs", "difference", "whereas", "while", "contrast")):
                 visual = "compare"
-            elif any(word in lowered for word in ("data", "chart", "metric", "increase", "decrease", "percentage")):
+            elif any(word in lowered for word in ("data", "chart", "metric", "increase", "decrease", "percentage", "growth", "performance")):
                 visual = "chart"
             else:
                 visual = "concept"
@@ -122,7 +223,7 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
 
     if len(raw) <= max_scenes:
         return raw or [Scene(chapter_title or "Chapter", _plain_text(lesson_text) or "Lesson overview", "concept")]
-    # Merge adjacent scenes proportionally so all narration remains represented.
+
     merged: list[Scene] = []
     for index in range(max_scenes):
         start = round(index * len(raw) / max_scenes)
@@ -132,17 +233,44 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
     return merged
 
 
+_FONT_CACHE: dict[tuple[int, bool], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+
+
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-    ]
+    key = (size, bold)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    if bold:
+        paths = [
+            "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+            "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+        ]
+    else:
+        paths = [
+            "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+    loaded: ImageFont.FreeTypeFont | ImageFont.ImageFont | None = None
     for path in paths:
         try:
-            return ImageFont.truetype(path, size=size)
+            loaded = ImageFont.truetype(path, size=size)
+            break
         except OSError:
             continue
-    return ImageFont.load_default()
+    if loaded is None:
+        loaded = ImageFont.load_default()
+    _FONT_CACHE[key] = loaded
+    return loaded
 
 
 def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
@@ -161,75 +289,610 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_w
     return lines
 
 
-def _draw_scene(scene: Scene, course_title: str, output: Path, index: int, total: int) -> None:
-    image = Image.new("RGB", (WIDTH, HEIGHT), "#081426")
-    draw = ImageDraw.Draw(image)
-    # Soft vertical colour field and a restrained accent rail.
+def _extract_points(scene: Scene, count: int = 3) -> list[str]:
+    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", scene.narration) if s.strip()]
+    if not parts:
+        return [scene.title] * count
+    cleaned = []
+    for p in parts[:count]:
+        p = p.rstrip(".")
+        if len(p) > 120:
+            p = p[:117].rsplit(" ", 1)[0] + "..."
+        cleaned.append(p)
+    while len(cleaned) < count:
+        cleaned.append(cleaned[-1])
+    return cleaned
+
+
+def _build_base_canvas() -> Image.Image:
+    """Create the reusable crisp white/alabaster editorial canvas with dot grid & soft glows."""
+    base = Image.new("RGBA", (WIDTH, HEIGHT), (*BG_TOP, 255))
+    draw = ImageDraw.Draw(base)
+
+    # Subtle vertical pure-white -> alabaster gradient
     for y in range(HEIGHT):
-        blend = y / HEIGHT
-        colour = (8, int(20 + 13 * blend), int(38 + 24 * blend))
-        draw.line((0, y, WIDTH, y), fill=colour)
-    draw.rounded_rectangle((48, 48, 58, HEIGHT - 48), radius=5, fill="#4f8cff")
-    label_font, title_font, body_font = _font(18, True), _font(44, True), _font(23)
-    draw.text((88, 52), (course_title or "Jinvexa learning").upper()[:70], font=label_font, fill="#9db9e8")
-    draw.text((1120, 52), f"{index + 1:02d} / {total:02d}", font=label_font, fill="#9db9e8", anchor="ra")
-    title_lines = _wrap(draw, scene.title, title_font, 1080)[:2]
-    y = 120
-    for line in title_lines:
-        draw.text((88, y), line, font=title_font, fill="#f7f9fd")
-        y += 56
+        t = y / float(HEIGHT - 1)
+        rgb = _mix_rgb(BG_TOP, BG_BOTTOM, t)
+        draw.line((0, y, WIDTH, y), fill=(*rgb, 255))
 
-    summary = [s.strip() for s in re.split(r"(?<=[.!?])\s+", scene.narration) if s.strip()][:3]
-    if scene.visual_type == "network":
-        points = [(250, 405), (400, 355), (400, 455), (580, 330), (580, 405), (580, 480), (800, 405), (1010, 405)]
-        links = [(0, 1), (0, 2), (1, 3), (1, 4), (2, 4), (2, 5), (3, 6), (4, 6), (5, 6), (6, 7)]
-        for a, b in links:
-            draw.line((*points[a], *points[b]), fill="#42698f", width=3)
-        for point_index, (x, py) in enumerate(points):
-            color = "#76a9ff" if point_index in (0, 7) else "#54d6b1"
-            draw.ellipse((x - 19, py - 19, x + 19, py + 19), fill=color, outline="#d8e8ff", width=2)
-        for position, label in zip((250, 490, 760, 1010), ("INPUT", "PROCESS", "HIDDEN", "OUTPUT")):
-            draw.text((position, 530), label, font=_font(15, True), fill="#a8bdd9", anchor="mm")
-    elif scene.visual_type in ("flow", "compare"):
-        cards = 2 if scene.visual_type == "compare" else 3
-        left, gap = 105, 36
-        card_width = (WIDTH - 210 - gap * (cards - 1)) // cards
-        for card_index in range(cards):
-            x = left + card_index * (card_width + gap)
-            draw.rounded_rectangle((x, 330, x + card_width, 495), radius=22, fill="#122b49", outline="#315579", width=2)
-            value = summary[min(card_index, len(summary) - 1)] if summary else scene.title
-            text_lines = _wrap(draw, value[:110], body_font, card_width - 38)[:3]
-            ty = 360
-            for line in text_lines:
-                draw.text((x + 20, ty), line, font=_font(17), fill="#e4edfa")
-                ty += 30
-            draw.ellipse((x + 18, 302, x + 52, 336), fill="#4f8cff")
-            draw.text((x + 35, 319), str(card_index + 1), font=_font(16, True), fill="white", anchor="mm")
-            if card_index < cards - 1 and scene.visual_type == "flow":
-                mid_y = 412
-                draw.line((x + card_width + 3, mid_y, x + card_width + gap - 7, mid_y), fill="#69a3ff", width=4)
-                draw.polygon([(x + card_width + gap - 7, mid_y), (x + card_width + gap - 20, mid_y - 9), (x + card_width + gap - 20, mid_y + 9)], fill="#69a3ff")
-    elif scene.visual_type == "chart":
-        values = [0.38, 0.56, 0.48, 0.78, 0.92]
-        for i, value in enumerate(values):
-            x = 300 + i * 140
-            top = int(490 - value * 190)
-            draw.rounded_rectangle((x, top, x + 74, 490), radius=12, fill="#4f8cff" if i < 4 else "#54d6b1")
-            draw.line((x + 37, 510, x + 37, 525), fill="#7892b3", width=2)
-        draw.line((255, 490, 1030, 490), fill="#7892b3", width=2)
+    # Ultra-soft ambient corner washes (separate colored transparent layers prevent dark blur halo!)
+    blue_glow = Image.new("RGBA", (WIDTH, HEIGHT), (*AMBIENT_BLUE, 0))
+    bgdraw = ImageDraw.Draw(blue_glow)
+    bgdraw.ellipse((WIDTH - 420, -240, WIDTH + 220, 400), fill=(*AMBIENT_BLUE, 155))
+    blue_glow = blue_glow.filter(ImageFilter.GaussianBlur(radius=95))
+    base = Image.alpha_composite(base, blue_glow)
+
+    teal_glow = Image.new("RGBA", (WIDTH, HEIGHT), (*AMBIENT_TEAL, 0))
+    tgdraw = ImageDraw.Draw(teal_glow)
+    tgdraw.ellipse((-240, HEIGHT - 340, 380, HEIGHT + 240), fill=(*AMBIENT_TEAL, 130))
+    teal_glow = teal_glow.filter(ImageFilter.GaussianBlur(radius=95))
+    base = Image.alpha_composite(base, teal_glow)
+
+    # Whisper-light architectural dot grid in the middle zone
+    dot_layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    ddraw = ImageDraw.Draw(dot_layer)
+    spacing = 36
+    for y in range(96, HEIGHT - 96, spacing):
+        for x in range(54, WIDTH - 54, spacing):
+            ddraw.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(*DOT_COLOR, 145))
+    base = Image.alpha_composite(base, dot_layer)
+
+    # Crisp thin top brand hairline
+    tdraw = ImageDraw.Draw(base)
+    tdraw.rectangle((0, 0, WIDTH, 4), fill=(*ACCENT_BLUE, 255))
+    return base
+
+
+_SHADOW_CACHE: dict[tuple[int, int, int, int, int], Image.Image] = {}
+
+
+def _draw_shadowed_card(
+    canvas: Image.Image,
+    box: tuple[int, int, int, int],
+    radius: int = 20,
+    fill: tuple[int, int, int, int] = (*WHITE, 255),
+    outline: tuple[int, int, int, int] = (*BORDER_LIGHT, 255),
+    outline_width: int = 2,
+    shadow_alpha: float = 0.08,
+    shadow_offset_y: int = 10,
+    shadow_blur: int = 14,
+) -> None:
+    """Composite a crisp white card with a cached soft ambient drop shadow (fast + zero halo)."""
+    x0, y0, x1, y1 = box
+    w, h = max(1, x1 - x0), max(1, y1 - y0)
+    pad = shadow_blur * 2 + 12
+    if shadow_alpha > 0.005:
+        key = (w, h, radius, shadow_offset_y, shadow_blur)
+        shadow_base = _SHADOW_CACHE.get(key)
+        if shadow_base is None:
+            shadow_base = Image.new("RGBA", (w + pad * 2, h + pad * 2), (148, 163, 184, 0))
+            sdraw = ImageDraw.Draw(shadow_base)
+            sdraw.rounded_rectangle(
+                (pad, pad + shadow_offset_y, pad + w, pad + h + shadow_offset_y),
+                radius=radius,
+                fill=(100, 116, 139, 255),
+            )
+            shadow_base = shadow_base.filter(ImageFilter.GaussianBlur(radius=shadow_blur))
+            if len(_SHADOW_CACHE) < 64:
+                _SHADOW_CACHE[key] = shadow_base
+        shadow_img = shadow_base.copy()
+        alpha_band = shadow_img.getchannel("A").point(lambda a: int(round(a * _clamp(shadow_alpha))))
+        shadow_img.putalpha(alpha_band)
+        canvas.alpha_composite(shadow_img, (x0 - pad, y0 - pad))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=outline_width)
+
+
+def _draw_icon(
+    draw: ImageDraw.ImageDraw,
+    kind: str,
+    cx: int,
+    cy: int,
+    color: tuple[int, int, int],
+    alpha: float = 1.0,
+) -> None:
+    """Draw clean minimal geometric learning icons (no Unicode glyph issues)."""
+    c = _rgba(color, alpha)
+    if kind == "layers":
+        draw.polygon([(cx, cy - 10), (cx + 12, cy - 4), (cx, cy + 2), (cx - 12, cy - 4)], outline=c, width=2)
+        draw.line([(cx - 12, cy + 3), (cx, cy + 9), (cx + 12, cy + 3)], fill=c, width=2)
+        draw.line([(cx - 12, cy + 9), (cx, cy + 15), (cx + 12, cy + 9)], fill=c, width=2)
+    elif kind == "target":
+        draw.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), outline=c, width=2)
+        draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), outline=c, width=2)
+        draw.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=c)
+    elif kind == "check":
+        draw.line([(cx - 9, cy + 1), (cx - 2, cy + 8), (cx + 10, cy - 7)], fill=c, width=3)
+    elif kind == "bolt":
+        draw.polygon(
+            [(cx + 2, cy - 11), (cx - 7, cy + 2), (cx, cy + 2), (cx - 2, cy + 11), (cx + 7, cy - 2), (cx, cy - 2)],
+            fill=c,
+        )
     else:
-        # Concept cards pair short takeaways with a gentle visual hierarchy.
-        for card_index, sentence in enumerate(summary[:3]):
-            x = 105 + card_index * 360
-            draw.rounded_rectangle((x, 333, x + 320, 490), radius=22, fill="#122b49", outline="#315579", width=2)
-            draw.rounded_rectangle((x + 22, 355, x + 56, 389), radius=10, fill=("#4f8cff", "#54d6b1", "#c58bff")[card_index])
-            for line_index, line in enumerate(_wrap(draw, sentence[:110], _font(17), 270)[:3]):
-                draw.text((x + 22, 410 + line_index * 26), line, font=_font(17), fill="#e4edfa")
+        draw.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=c, width=2)
+        draw.line([(cx, cy - 4), (cx, cy + 4)], fill=c, width=2)
+        draw.line([(cx - 4, cy), (cx + 4, cy)], fill=c, width=2)
 
-    draw.rounded_rectangle((88, 598, 1192, 650), radius=16, fill="#10243d", outline="#234261")
-    hint = summary[0] if summary else "A visual explanation of the chapter’s key idea."
-    draw.text((112, 612), _wrap(draw, hint, _font(16), 1040)[0][:130], font=_font(16), fill="#b8cbe4")
-    image.save(output, format="PNG", optimize=True)
+
+def _bezier_point(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    t: float,
+) -> tuple[float, float]:
+    u = 1.0 - t
+    x = u**3 * p0[0] + 3 * u**2 * t * p1[0] + 3 * u * t**2 * p2[0] + t**3 * p3[0]
+    y = u**3 * p0[1] + 3 * u**2 * t * p1[1] + 3 * u * t**2 * p2[1] + t**3 * p3[1]
+    return (x, y)
+
+
+def _draw_bezier_partial(
+    draw: ImageDraw.ImageDraw,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    progress: float,
+    color: tuple[int, int, int, int],
+    width: int = 3,
+    steps: int = 28,
+) -> None:
+    progress = _clamp(progress)
+    if progress <= 0.01:
+        return
+    count = max(2, int(round(steps * progress)))
+    pts = [_bezier_point(p0, p1, p2, p3, (i / steps) * progress) for i in range(count + 1)]
+    draw.line(pts, fill=color, width=width, joint="curve")
+
+
+def _draw_header(
+    canvas: Image.Image,
+    course_title: str,
+    scene_index: int,
+    total_scenes: int,
+    global_t: float,
+    speaking: bool,
+) -> None:
+    draw = ImageDraw.Draw(canvas)
+    # Left: cobalt brand mark + uppercase course eyebrow
+    draw.rounded_rectangle((64, 34, 86, 56), radius=6, fill=(*ACCENT_BLUE, 255))
+    draw.ellipse((71, 41, 79, 49), fill=(*WHITE, 255))
+    draw.text(
+        (98, 45),
+        (course_title or "JINVEXA LEARNING").upper()[:54],
+        font=_font(15, True),
+        fill=(*INK_MUTED, 255),
+        anchor="lm",
+    )
+
+    # Right: subtle live speaking waveform + scene counter pill
+    if speaking:
+        wx = WIDTH - 178
+        for i in range(4):
+            wave = 0.35 + 0.65 * abs(math.sin(global_t * 5.2 + i * 1.15))
+            bh = int(6 + wave * 14)
+            y_mid = 45
+            draw.rounded_rectangle(
+                (wx + i * 7, y_mid - bh // 2, wx + i * 7 + 4, y_mid + bh // 2),
+                radius=2,
+                fill=(*ACCENT_BLUE, 220),
+            )
+    pill_box = (WIDTH - 134, 30, WIDTH - 64, 60)
+    draw.rounded_rectangle(pill_box, radius=15, fill=(*ACCENT_BLUE_SOFT, 255), outline=(*ACCENT_BLUE_RING, 255), width=1)
+    draw.text(
+        ((pill_box[0] + pill_box[2]) // 2, 45),
+        f"{scene_index + 1:02d} / {total_scenes:02d}",
+        font=_font(14, True),
+        fill=(*ACCENT_BLUE, 255),
+        anchor="mm",
+    )
+
+    # Whisper-light divider line under header
+    draw.line((64, 74, WIDTH - 64, 74), fill=(*BORDER_LIGHT, 180), width=1)
+
+
+def _draw_title_block(
+    canvas: Image.Image,
+    scene: Scene,
+    local_t: float,
+) -> None:
+    draw = ImageDraw.Draw(canvas)
+    badge_map = {
+        "flow": ("STEP-BY-STEP PROCESS", ACCENT_BLUE, ACCENT_BLUE_SOFT, ACCENT_BLUE_RING),
+        "network": ("SYSTEM ARCHITECTURE", ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING),
+        "compare": ("KEY COMPARISON", ACCENT_INDIGO, ACCENT_INDIGO_SOFT, ACCENT_INDIGO_RING),
+        "chart": ("DATA & INSIGHTS", ACCENT_BLUE, ACCENT_BLUE_SOFT, ACCENT_BLUE_RING),
+        "concept": ("CORE CONCEPT", ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING),
+    }
+    label, fg, bg, ring = badge_map.get(scene.visual_type, badge_map["concept"])
+
+    p_badge = _ease_out_cubic(local_t / 0.55)
+    bx = 64
+    by = int(96 + (1.0 - p_badge) * 14)
+    label_font = _font(12, True)
+    tw = int(draw.textlength(label, font=label_font))
+    pill = (bx, by, bx + tw + 26, by + 26)
+    draw.rounded_rectangle(pill, radius=13, fill=_rgba(bg, p_badge), outline=_rgba(ring, p_badge), width=1)
+    draw.ellipse((bx + 10, by + 10, bx + 16, by + 16), fill=_rgba(fg, p_badge))
+    draw.text((bx + 22, by + 13), label, font=label_font, fill=_rgba(fg, p_badge), anchor="lm")
+
+    p_title = _ease_out_cubic((local_t - 0.12) / 0.7)
+    title_font = _font(40, True)
+    title_lines = _wrap(draw, scene.title, title_font, WIDTH - 140)[:2]
+    ty = int(134 + (1.0 - p_title) * 18)
+    for line in title_lines:
+        draw.text((64, ty), line, font=title_font, fill=_rgba(INK_TITLE, p_title))
+        ty += 48
+
+    # Animated cobalt accent underline drawing left -> right with clean descender clearance
+    p_line = _ease_out_cubic((local_t - 0.4) / 0.65)
+    if p_line > 0.01:
+        lw = int(92 * p_line)
+        draw.rounded_rectangle((64, ty + 14, 64 + lw, ty + 19), radius=3, fill=_rgba(fg, 0.92))
+
+
+def _draw_flow_scene(
+    canvas: Image.Image,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    cards = 3
+    left, gap = 72, 46
+    card_w = (WIDTH - left * 2 - gap * (cards - 1)) // cards
+    base_y = 290
+    card_h = 212
+    active_idx = min(cards - 1, int(progress * cards))
+
+    for i in range(cards):
+        accent, soft, ring = PALETTE_CYCLE[i % len(PALETTE_CYCLE)]
+        enter = _ease_out_cubic((local_t - (0.35 + i * 0.45)) / 0.75)
+        if enter <= 0.01:
+            continue
+        is_active = i == active_idx and local_t > 1.8
+        lift = 8 if is_active else 0
+        x = left + i * (card_w + gap)
+        y = int(base_y + (1.0 - enter) * 32 - lift)
+
+        outline = (*accent, 210) if is_active else (*BORDER_LIGHT, int(255 * enter))
+        _draw_shadowed_card(
+            canvas,
+            (x, y, x + card_w, y + card_h),
+            radius=20,
+            fill=(*WHITE, int(255 * enter)),
+            outline=outline,
+            outline_width=3 if is_active else 2,
+            shadow_alpha=(0.14 if is_active else 0.07) * enter,
+            shadow_offset_y=14 if is_active else 9,
+            shadow_blur=18 if is_active else 12,
+        )
+        draw = ImageDraw.Draw(canvas)
+        # Top rounded accent strip
+        draw.rounded_rectangle((x + 22, y + 18, x + 76, y + 24), radius=3, fill=_rgba(accent, enter))
+
+        # Step badge circle
+        cx, cy = x + 38, y + 58
+        draw.ellipse((cx - 18, cy - 18, cx + 18, cy + 18), fill=_rgba(soft, enter), outline=_rgba(ring, enter), width=2)
+        draw.text((cx, cy), f"{i + 1}", font=_font(16, True), fill=_rgba(accent, enter), anchor="mm")
+        draw.text((cx + 28, cy), f"STEP {i + 1}", font=_font(12, True), fill=_rgba(INK_MUTED, enter), anchor="lm")
+
+        # Body text
+        body_font = _font(18)
+        for li, line in enumerate(_wrap(draw, points[i], body_font, card_w - 44)[:4]):
+            draw.text((x + 22, y + 96 + li * 26), line, font=body_font, fill=_rgba(INK_BODY, enter))
+
+        # Animated connecting arrow + traveling data pulse between cards
+        if i < cards - 1:
+            arrow_p = _ease_out_cubic((local_t - (0.85 + i * 0.45)) / 0.55)
+            if arrow_p > 0.02:
+                sx = x + card_w + 4
+                ex = x + card_w + gap - 6
+                my = base_y + card_h // 2
+                cur_x = sx + (ex - sx) * arrow_p
+                draw.line((sx, my, cur_x, my), fill=_rgba(ACCENT_BLUE, 0.85 * arrow_p), width=4)
+                if arrow_p > 0.8:
+                    draw.polygon(
+                        [(ex, my), (ex - 11, my - 7), (ex - 11, my + 7)],
+                        fill=_rgba(ACCENT_BLUE, arrow_p),
+                    )
+                if local_t > 1.8:
+                    pulse = (local_t * 0.9 - i * 0.35) % 1.0
+                    px = sx + (ex - sx) * pulse
+                    draw.ellipse((px - 5, my - 5, px + 5, my + 5), fill=(*ACCENT_TEAL, 235))
+
+
+def _draw_network_scene(
+    canvas: Image.Image,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    # Subtle outer white stage panel
+    panel = (72, 268, WIDTH - 72, 536)
+    p_panel = _ease_out_cubic((local_t - 0.15) / 0.6)
+    _draw_shadowed_card(
+        canvas,
+        panel,
+        radius=24,
+        fill=(*WHITE, int(255 * p_panel)),
+        outline=(*BORDER_LIGHT, int(255 * p_panel)),
+        outline_width=2,
+        shadow_alpha=0.07 * p_panel,
+        shadow_offset_y=10,
+        shadow_blur=16,
+    )
+    draw = ImageDraw.Draw(canvas)
+
+    nodes = [
+        (220, 382, ACCENT_BLUE, "INPUT"),
+        (465, 326, ACCENT_TEAL, ""),
+        (465, 438, ACCENT_TEAL, ""),
+        (725, 312, ACCENT_INDIGO, ""),
+        (725, 382, ACCENT_INDIGO, ""),
+        (725, 452, ACCENT_INDIGO, ""),
+        (955, 382, ACCENT_BLUE, ""),
+        (1100, 382, ACCENT_TEAL, "OUTPUT"),
+    ]
+    edges = [
+        (0, 1), (0, 2),
+        (1, 3), (1, 4), (2, 4), (2, 5),
+        (3, 6), (4, 6), (5, 6),
+        (6, 7),
+    ]
+
+    # Curved Bezier edges drawing progressively
+    for idx, (a, b) in enumerate(edges):
+        ax, ay, _, _ = nodes[a]
+        bx, by, _, _ = nodes[b]
+        mx = (ax + bx) / 2.0
+        edge_p = _ease_out_cubic((local_t - (0.35 + idx * 0.08)) / 0.7)
+        _draw_bezier_partial(
+            draw,
+            (ax, ay), (mx, ay), (mx, by), (bx, by),
+            edge_p,
+            _rgba((148, 163, 184), 0.72),
+            width=3,
+        )
+        # Continuous traveling data signal dots once edges are drawn
+        if edge_p >= 0.99:
+            pulse = (local_t * 0.55 + idx * 0.17) % 1.0
+            sx, sy = _bezier_point((ax, ay), (mx, ay), (mx, by), (bx, by), pulse)
+            dot_col = ACCENT_BLUE if idx % 2 == 0 else ACCENT_TEAL
+            draw.ellipse((sx - 6, sy - 6, sx + 6, sy + 6), fill=_rgba(dot_col, 0.25))
+            draw.ellipse((sx - 3, sy - 3, sx + 3, sy + 3), fill=_rgba(dot_col, 0.95))
+
+    # Nodes popping in with spring overshoot
+    active_col = int(progress * 4)
+    col_xs = [220, 465, 725, 955, 1100]
+    for ni, (nx, ny, col, _) in enumerate(nodes):
+        np = _ease_out_back((local_t - (0.2 + ni * 0.07)) / 0.55, overshoot=1.15)
+        if np <= 0.05:
+            continue
+        r = max(4, int(19 * np))
+        is_lit = abs(nx - col_xs[min(active_col, len(col_xs) - 1)]) < 30
+        if is_lit:
+            draw.ellipse((nx - r - 9, ny - r - 9, nx + r + 9, ny + r + 9), fill=_rgba(col, 0.14))
+        draw.ellipse((nx - r, ny - r, nx + r, ny + r), fill=_rgba(WHITE, 1.0), outline=_rgba(col, 1.0), width=4 if is_lit else 3)
+        draw.ellipse((nx - r // 2 + 2, ny - r // 2 + 2, nx + r // 2 - 2, ny + r // 2 - 2), fill=_rgba(col, 0.92))
+
+    # Layer labels along bottom inside panel
+    labels = [(220, "INPUT"), (465, "PROCESS"), (725, "TRANSFORM"), (955, "SYNTHESIS"), (1100, "OUTPUT")]
+    for lx, ltext in labels:
+        lp = _ease_out_cubic((local_t - 0.8) / 0.5)
+        draw.text((lx, 502), ltext, font=_font(12, True), fill=_rgba(INK_MUTED, lp), anchor="mm")
+
+
+def _draw_compare_scene(
+    canvas: Image.Image,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    card_w = 496
+    card_h = 236
+    base_y = 282
+    gap = 144
+    left_x = (WIDTH - (card_w * 2 + gap)) // 2
+    right_x = left_x + card_w + gap
+
+    configs = [
+        (left_x, "OPTION A", ACCENT_BLUE, ACCENT_BLUE_SOFT, ACCENT_BLUE_RING, points[0], -1),
+        (right_x, "OPTION B", ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING, points[1], 1),
+    ]
+    active_side = 0 if progress < 0.5 else 1
+
+    for idx, (tx, tag, fg, bg, ring, text, slide_dir) in enumerate(configs):
+        enter = _ease_out_cubic((local_t - (0.3 + idx * 0.25)) / 0.75)
+        if enter <= 0.01:
+            continue
+        x = int(tx + slide_dir * (1.0 - enter) * 44)
+        is_active = idx == active_side and local_t > 1.5
+        _draw_shadowed_card(
+            canvas,
+            (x, base_y, x + card_w, base_y + card_h),
+            radius=22,
+            fill=(*WHITE, int(255 * enter)),
+            outline=(*fg, 210) if is_active else (*BORDER_LIGHT, int(255 * enter)),
+            outline_width=3 if is_active else 2,
+            shadow_alpha=(0.14 if is_active else 0.07) * enter,
+            shadow_offset_y=12,
+            shadow_blur=16,
+        )
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle((x + 28, base_y + 24, x + 130, base_y + 52), radius=14, fill=_rgba(bg, enter), outline=_rgba(ring, enter))
+        draw.text((x + 79, base_y + 38), tag, font=_font(12, True), fill=_rgba(fg, enter), anchor="mm")
+        body_font = _font(20)
+        for li, line in enumerate(_wrap(draw, text, body_font, card_w - 56)[:5]):
+            draw.text((x + 28, base_y + 82 + li * 30), line, font=body_font, fill=_rgba(INK_BODY, enter))
+
+    # Crisp circular VS badge in center
+    vp = _ease_out_back((local_t - 0.65) / 0.55, overshoot=1.35)
+    if vp > 0.05:
+        cx, cy = WIDTH // 2, base_y + card_h // 2
+        r = max(6, int(30 * vp))
+        draw = ImageDraw.Draw(canvas)
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(*WHITE, 255), outline=(*ACCENT_INDIGO, 255), width=3)
+        draw.text((cx, cy), "VS", font=_font(16, True), fill=(*ACCENT_INDIGO, 255), anchor="mm")
+
+
+def _draw_chart_scene(
+    canvas: Image.Image,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    panel = (72, 268, WIDTH - 72, 536)
+    p_panel = _ease_out_cubic((local_t - 0.15) / 0.6)
+    _draw_shadowed_card(
+        canvas,
+        panel,
+        radius=24,
+        fill=(*WHITE, int(255 * p_panel)),
+        outline=(*BORDER_LIGHT, int(255 * p_panel)),
+        outline_width=2,
+        shadow_alpha=0.07 * p_panel,
+        shadow_offset_y=10,
+        shadow_blur=16,
+    )
+    draw = ImageDraw.Draw(canvas)
+
+    # Clean horizontal gridlines
+    chart_left, chart_right = 150, WIDTH - 150
+    base_line = 486
+    chart_h = 165
+    for g in range(5):
+        gy = int(base_line - (chart_h * g / 4.0))
+        draw.line((chart_left, gy, chart_right, gy), fill=(*BORDER_SUBTLE, 255) if g > 0 else (*BORDER_LIGHT, 255), width=2 if g == 0 else 1)
+
+    values = [0.38, 0.56, 0.52, 0.78, 0.94]
+    labels = ["Phase 1", "Phase 2", "Phase 3", "Phase 4", "Target"]
+    bar_w = 88
+    span = chart_right - chart_left
+    step = span / len(values)
+    top_pts: list[tuple[float, float]] = []
+
+    for i, val in enumerate(values):
+        bp = _ease_out_cubic((local_t - (0.35 + i * 0.16)) / 0.85)
+        cur_val = val * bp
+        cx = chart_left + step * (i + 0.5)
+        x0, x1 = int(cx - bar_w / 2), int(cx + bar_w / 2)
+        top = int(base_line - chart_h * cur_val)
+        col = ACCENT_TEAL if i == len(values) - 1 else (ACCENT_BLUE if i % 2 == 0 else ACCENT_INDIGO)
+        if base_line - top > 4:
+            # Top-rounded bar with crisp flat baseline sit
+            draw.rounded_rectangle((x0, top, x1, base_line), radius=10, fill=_rgba(col, 0.92))
+            if base_line - top > 12:
+                draw.rectangle((x0, base_line - 10, x1, base_line), fill=_rgba(col, 0.92))
+        pct = int(round(cur_val * 100))
+        if bp > 0.15:
+            draw.text((cx, top - 16), f"{pct}%", font=_font(15, True), fill=_rgba(INK_TITLE, bp), anchor="mm")
+        draw.text((cx, base_line + 20), labels[i], font=_font(13, True), fill=_rgba(INK_MUTED, 0.9), anchor="mm")
+        top_pts.append((cx, top - 34))
+
+    # Crisp amber trendline connecting peak labels with node dots once bars grow
+    tp = _ease_out_cubic((local_t - 1.35) / 0.9)
+    if tp > 0.05 and len(top_pts) >= 2:
+        max_seg = (len(top_pts) - 1) * tp
+        whole = int(max_seg)
+        frac = max_seg - whole
+        pts = list(top_pts[: whole + 1])
+        if whole < len(top_pts) - 1:
+            ax, ay = top_pts[whole]
+            bx, by = top_pts[whole + 1]
+            pts.append((ax + (bx - ax) * frac, ay + (by - ay) * frac))
+        if len(pts) >= 2:
+            draw.line(pts, fill=_rgba(ACCENT_AMBER, 0.9), width=3)
+            for dx, dy in top_pts[: whole + 1]:
+                draw.ellipse((dx - 5, dy - 5, dx + 5, dy + 5), fill=(*WHITE, 255), outline=_rgba(ACCENT_AMBER, 1.0), width=2)
+
+
+def _draw_concept_scene(
+    canvas: Image.Image,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    cards = 3
+    left, gap = 72, 34
+    card_w = (WIDTH - left * 2 - gap * (cards - 1)) // cards
+    base_y = 286
+    card_h = 220
+    icons = ("layers", "bolt", "target")
+    active_idx = min(cards - 1, int(progress * cards))
+
+    for i in range(cards):
+        accent, soft, ring = PALETTE_CYCLE[i % len(PALETTE_CYCLE)]
+        enter = _ease_out_cubic((local_t - (0.3 + i * 0.35)) / 0.72)
+        if enter <= 0.01:
+            continue
+        is_active = i == active_idx and local_t > 1.6
+        lift = 10 if is_active else 0
+        x = left + i * (card_w + gap)
+        y = int(base_y + (1.0 - enter) * 28 - lift)
+
+        _draw_shadowed_card(
+            canvas,
+            (x, y, x + card_w, y + card_h),
+            radius=22,
+            fill=(*WHITE, int(255 * enter)),
+            outline=(*accent, 210) if is_active else (*BORDER_LIGHT, int(255 * enter)),
+            outline_width=3 if is_active else 2,
+            shadow_alpha=(0.14 if is_active else 0.07) * enter,
+            shadow_offset_y=14 if is_active else 9,
+            shadow_blur=18 if is_active else 12,
+        )
+        draw = ImageDraw.Draw(canvas)
+        # Top colored accent bar
+        draw.rounded_rectangle((x + 24, y + 20, x + 84, y + 26), radius=3, fill=_rgba(accent, enter))
+        # Icon chip
+        chip = (x + 24, y + 46, x + 70, y + 92)
+        draw.rounded_rectangle(chip, radius=14, fill=_rgba(soft, enter), outline=_rgba(ring, enter), width=1)
+        _draw_icon(draw, icons[i], x + 47, y + 69, accent, enter)
+        draw.text((x + 84, y + 69), f"KEY IDEA {i + 1}", font=_font(12, True), fill=_rgba(INK_MUTED, enter), anchor="lm")
+        # Body text
+        body_font = _font(18)
+        for li, line in enumerate(_wrap(draw, points[i], body_font, card_w - 48)[:4]):
+            draw.text((x + 24, y + 112 + li * 26), line, font=body_font, fill=_rgba(INK_BODY, enter))
+
+
+def _draw_footer_and_captions(
+    canvas: Image.Image,
+    caption_text: str,
+    global_progress: float,
+    scene_boundaries: Sequence[float],
+) -> None:
+    # Crisp white floating subtitle pill bar
+    bar = (64, HEIGHT - 96, WIDTH - 64, HEIGHT - 34)
+    _draw_shadowed_card(
+        canvas,
+        bar,
+        radius=16,
+        fill=(*WHITE, 248),
+        outline=(*BORDER_LIGHT, 255),
+        outline_width=1,
+        shadow_alpha=0.06,
+        shadow_offset_y=4,
+        shadow_blur=10,
+    )
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((bar[0] + 14, bar[1] + 15, bar[0] + 19, bar[3] - 15), radius=3, fill=(*ACCENT_BLUE, 255))
+    if caption_text:
+        cap_font = _font(18)
+        lines = _wrap(draw, caption_text, cap_font, WIDTH - 200)
+        display = lines[0] if lines else caption_text[:115]
+        draw.text((bar[0] + 34, (bar[1] + bar[3]) // 2), display, font=cap_font, fill=(*INK_TITLE, 255), anchor="lm")
+
+    # Smooth chapter progress rail along very bottom edge with scene ticks
+    rail_y0, rail_y1 = HEIGHT - 8, HEIGHT
+    draw.rectangle((0, rail_y0, WIDTH, rail_y1), fill=(*BORDER_LIGHT, 255))
+    fill_w = int(WIDTH * _clamp(global_progress))
+    if fill_w > 0:
+        draw.rectangle((0, rail_y0, fill_w, rail_y1), fill=(*ACCENT_BLUE, 255))
+    for b in scene_boundaries:
+        tx = int(WIDTH * _clamp(b))
+        if 4 < tx < WIDTH - 4:
+            draw.rectangle((tx - 1, rail_y0, tx + 1, rail_y1), fill=(*WHITE, 255))
 
 
 def _stamp(seconds: float) -> str:
@@ -247,18 +910,15 @@ def _caption_chunks(text: str, total_duration: float) -> list[tuple[float, float
     chunks = [words[index:index + 12] for index in range(0, len(words), 12)]
     total = len(words)
     result: list[tuple[float, float, str]] = []
-    position = 0
     elapsed = 0.0
     for chunk in chunks:
         start = elapsed
         elapsed += total_duration * len(chunk) / total
         result.append((start, elapsed, " ".join(chunk)))
-        position += len(chunk)
     return result
 
 
-def _write_subtitles(text: str, duration: float, srt_path: Path, vtt_path: Path) -> None:
-    cues = _caption_chunks(text, duration)
+def _write_subtitles(cues: Sequence[tuple[float, float, str]], srt_path: Path, vtt_path: Path) -> None:
     srt: list[str] = []
     vtt: list[str] = ["WEBVTT", ""]
     for index, (start, end, caption) in enumerate(cues, 1):
@@ -268,6 +928,13 @@ def _write_subtitles(text: str, duration: float, srt_path: Path, vtt_path: Path)
     vtt_path.write_text("\n".join(vtt), encoding="utf-8")
 
 
+def _active_caption(cues: Sequence[tuple[float, float, str]], t: float, fallback: str) -> str:
+    for start, end, text in cues:
+        if start <= t <= end:
+            return text
+    return fallback
+
+
 def render_chapter_video(
     lesson_text: str,
     course_title: str,
@@ -275,9 +942,10 @@ def render_chapter_video(
     audio_bytes: bytes,
     narration_duration_seconds: float | None = None,
 ) -> tuple[bytes, bytes, float]:
-    """Render an H.264 MP4 with AAC narration, embedded captions, and sidecar VTT."""
+    """Render a white/light-theme animated H.264 MP4 with AAC narration and captions."""
     if not audio_bytes:
         raise ValueError("Narration audio is required to render a chapter video")
+
     scenes = plan_scenes(lesson_text, chapter_title)
     with tempfile.TemporaryDirectory(prefix="jinvexa-video-") as temp:
         root = Path(temp)
@@ -287,38 +955,116 @@ def render_chapter_video(
         video_duration = max(MIN_VIDEO_DURATION_SECONDS, audio_duration)
         caption_duration = min(narration_duration_seconds or audio_duration, audio_duration)
 
-        total_words = max(1, sum(len(scene.narration.split()) for scene in scenes))
-        segment_paths: list[Path] = []
-        for index, scene in enumerate(scenes):
-            segment = root / f"scene-{index:02d}.mp4"
-            poster = root / f"scene-{index:02d}.png"
-            _draw_scene(scene, course_title, poster, index, len(scenes))
-            scene_duration = video_duration * max(1, len(scene.narration.split())) / total_words
-            frames = max(24, int(round(scene_duration * FPS)))
-            fade_out_start = max(0.0, scene_duration - 0.22)
-            vf = (
-                f"zoompan=z='min(zoom+0.00025,1.035)':d=1:s={WIDTH}x{HEIGHT}:fps={FPS},"
-                f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_start:.3f}:d=0.22,format=yuv420p"
-            )
-            subprocess.run(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", str(FPS), "-i", str(poster), "-vf", vf, "-frames:v", str(frames), "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p", str(segment)],
-                check=True, capture_output=True, text=True, timeout=max(90, int(scene_duration * 10)),
-            )
-            segment_paths.append(segment)
-
-        concat_path = root / "scenes.txt"
-        concat_path.write_text("\n".join(f"file '{path.as_posix()}'" for path in segment_paths), encoding="utf-8")
-        silent_video = root / "silent.mp4"
-        subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_path), "-c", "copy", str(silent_video)],
-            check=True, capture_output=True, text=True, timeout=90,
-        )
         plain_script = _plain_text(lesson_text)[:5000]
-        srt_path, vtt_path, output_path = root / "captions.srt", root / "captions.vtt", root / "chapter.mp4"
-        _write_subtitles(plain_script, caption_duration, srt_path, vtt_path)
+        cues = _caption_chunks(plain_script, caption_duration)
+        srt_path, vtt_path = root / "captions.srt", root / "captions.vtt"
+        _write_subtitles(cues, srt_path, vtt_path)
+
+        # Compute scene timeline proportionally to word count
+        total_words = max(1, sum(len(scene.narration.split()) for scene in scenes))
+        timeline: list[tuple[float, float, Scene, list[str]]] = []
+        cursor = 0.0
+        boundaries: list[float] = []
+        for scene in scenes:
+            dur = video_duration * max(1, len(scene.narration.split())) / total_words
+            timeline.append((cursor, cursor + dur, scene, _extract_points(scene, 3)))
+            cursor += dur
+            if cursor < video_duration - 0.1:
+                boundaries.append(cursor / video_duration)
+
+        base_canvas = _build_base_canvas()
+        silent_video = root / "silent.mp4"
+        output_path = root / "chapter.mp4"
+
+        ffmpeg_cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{WIDTH}x{HEIGHT}", "-pix_fmt", "rgb24",
+            "-r", str(RENDER_FPS), "-i", "-",
+            "-r", str(FPS),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            str(silent_video),
+        ]
+        total_frames = max(1, int(round(video_duration * RENDER_FPS)))
+        proc = subprocess.Popen(
+            ffmpeg_cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdin is not None
+        try:
+            scene_cursor = 0
+            last_state_key = None
+            last_rgb_bytes = b""
+            for frame_idx in range(total_frames):
+                t = frame_idx / float(RENDER_FPS)
+                while scene_cursor < len(timeline) - 1 and t >= timeline[scene_cursor][1]:
+                    scene_cursor += 1
+                start_t, end_t, scene, points = timeline[scene_cursor]
+                scene_dur = max(0.01, end_t - start_t)
+                local_t = max(0.0, t - start_t)
+                progress = _clamp(local_t / scene_dur)
+                speaking = t <= caption_duration
+                fallback_caption = points[0] if points else scene.title
+                caption = _active_caption(cues, t, fallback_caption) if speaking else scene.title
+
+                # Smooth full-rate frames during each scene's intro animation window (0..2.8s).
+                # During calm reading holds, step lightweight pulse/waveform/progress animations
+                # at 3-4 Hz and reuse the encoded RGB buffer between steps (10x faster!).
+                if local_t <= 2.8:
+                    state_key = ("intro", scene_cursor, frame_idx)
+                else:
+                    anim_step = int(local_t * 3.0) if speaking else int(local_t * 0.5)
+                    prog_step = int(progress * 20)
+                    state_key = ("hold", scene_cursor, anim_step, prog_step, caption, speaking)
+
+                if state_key != last_state_key:
+                    frame = base_canvas.copy()
+                    _draw_header(
+                        frame, course_title, scene_cursor, len(timeline),
+                        global_t=t, speaking=speaking,
+                    )
+                    _draw_title_block(frame, scene, local_t)
+
+                    if scene.visual_type == "flow":
+                        _draw_flow_scene(frame, points, local_t, progress)
+                    elif scene.visual_type == "network":
+                        _draw_network_scene(frame, points, local_t, progress)
+                    elif scene.visual_type == "compare":
+                        _draw_compare_scene(frame, points, local_t, progress)
+                    elif scene.visual_type == "chart":
+                        _draw_chart_scene(frame, points, local_t, progress)
+                    else:
+                        _draw_concept_scene(frame, points, local_t, progress)
+
+                    _draw_footer_and_captions(frame, caption, t / video_duration, boundaries)
+                    last_rgb_bytes = frame.convert("RGB").tobytes()
+                    last_state_key = state_key
+
+                proc.stdin.write(last_rgb_bytes)
+            proc.stdin.close()
+            stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+            rc = proc.wait(timeout=max(180, int(video_duration * 6)))
+            if rc != 0:
+                raise RuntimeError(f"FFmpeg rawvideo encode failed ({rc}): {stderr_out}")
+        except Exception:
+            if proc.poll() is None:
+                proc.kill()
+            raise
+
+        # Mux video + narration AAC + embedded mov_text captions
         subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent_video), "-i", str(audio_path), "-i", str(srt_path), "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-c:s", "mov_text", "-movflags", "+faststart", str(output_path)],
-            check=True, capture_output=True, text=True, timeout=max(180, int(video_duration * 12)),
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(silent_video), "-i", str(audio_path), "-i", str(srt_path),
+                "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-c:s", "mov_text", "-movflags", "+faststart",
+                str(output_path),
+            ],
+            check=True, capture_output=True, text=True,
+            timeout=max(180, int(video_duration * 6)),
         )
         return output_path.read_bytes(), vtt_path.read_bytes(), video_duration
-
