@@ -71,7 +71,15 @@ def write_text(product: str, category: str, req: TextWriteRequest):
     return {"path": rel, "filename": req.filename, "size": len(req.content.encode("utf-8"))}
 
 
-@app.get("/files/{product}/{category}")
+@app.get("/files/{product}/{category}/{filename:path}")
+def read_file(product: str, category: str, filename: str):
+    dest = _safe_path(product, category, filename)
+    if not dest.exists() or not dest.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(dest, filename=dest.name)
+
+
+@app.get("/files/{product}/{category:path}")
 def list_files(product: str, category: str, suffix: Optional[str] = None):
     target_dir = _safe_path(product, category)
     if not target_dir.exists():
@@ -83,14 +91,6 @@ def list_files(product: str, category: str, suffix: Optional[str] = None):
                 continue
             items.append(str(p.relative_to(target_dir)).replace("\\", "/"))
     return {"files": items}
-
-
-@app.get("/files/{product}/{category}/{filename:path}")
-def read_file(product: str, category: str, filename: str):
-    dest = _safe_path(product, category, filename)
-    if not dest.exists() or not dest.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(dest, filename=dest.name)
 
 
 @app.delete("/files/{product}/{category}/{filename:path}")
