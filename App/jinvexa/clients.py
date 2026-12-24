@@ -220,7 +220,13 @@ class FilesProxyClient:
         self.root_url = _service_root("FILES_SERVICE_URL", "http://files:8003")
         self.timeout = timeout
 
-    def fetch_file(self, category: str, filename: str, range_header: Optional[str] = None) -> requests.Response:
+    def fetch_file(
+        self,
+        category: str,
+        filename: str,
+        range_header: Optional[str] = None,
+        stream: bool = False,
+    ) -> requests.Response:
         clean_name = filename.lstrip("/")
         prefix = f"{self.product}/{category}/"
         if clean_name.startswith(prefix):
@@ -230,6 +236,7 @@ class FilesProxyClient:
             f"{self.root_url}/files/{self.product}/{category}/{clean_name}",
             timeout=self.timeout,
             headers=headers,
+            stream=stream,
         )
 
 class AgentsClient:

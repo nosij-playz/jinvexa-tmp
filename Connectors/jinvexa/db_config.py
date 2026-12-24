@@ -179,7 +179,24 @@ class PostgresConfig:
         conn = None
         discard = False
         try:
-            conn = self._pool.getconn()
+            for attempt in range(2):
+                conn = self._pool.getconn()
+                if conn.closed:
+                    self._pool.putconn(conn, close=True)
+                    conn = None
+                    if attempt == 0:
+                        continue
+                    raise psycopg2.OperationalError("PostgreSQL returned a closed connection")
+                try:
+                    with conn.cursor() as ping_cur:
+                        ping_cur.execute("SELECT 1")
+                    conn.rollback()
+                    break
+                except psycopg2.Error:
+                    self._pool.putconn(conn, close=True)
+                    conn = None
+                    if attempt == 1:
+                        raise
             yield conn
             conn.commit()
         except Exception:

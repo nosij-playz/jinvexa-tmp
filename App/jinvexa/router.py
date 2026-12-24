@@ -9,7 +9,7 @@ import httpx
 import requests
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from App.jinvexa.clients import (
@@ -27,6 +27,7 @@ from App.jinvexa.security import (
     create_access_token,
     get_admin_user,
     get_any_admin_user,
+    get_client_ip,
     get_current_user,
     record_login_failure,
     verify_platform_admin,
@@ -176,7 +177,7 @@ class ModelSelectRequest(BaseModel):
 
 @router.post("/auth/login")
 async def login(req: AuthCredentialsRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     check_login_rate_limit("learner", client_ip, req.username)
     auth = _auth_client()
     user_id = await _run_sync(auth.authenticate, req.username, req.password)
@@ -557,7 +558,14 @@ async def generate_course(
         else (meta.get("target_weeks") or plan.get("target_weeks") or 4)
     )
     weeks = max(1, min(16, int(raw_weeks)))
-    job = await enqueue_course(session_id, current_user["user_id"], weeks)
+    job = await enqueue_course(
+        session_id,
+        current_user["user_id"],
+        weeks,
+        curated_id=meta.get("curated_id"),
+        topic=plan.get("main_topic"),
+        triggered_by=f"course_generate:{current_user['user_id']}",
+    )
     return {"job_id": job["job_id"], "session_id": session_id, "status": job["status"], "progress": job.get("progress", 0)}
 
 
@@ -578,7 +586,14 @@ async def retry_course_generation(session_id: str, current_user: Dict[str, Any] 
     meta = session.metadata if isinstance(session.metadata, dict) else {}
     plan = session.learning_plan if isinstance(session.learning_plan, dict) else {}
     weeks = max(1, min(16, int(meta.get("target_weeks") or plan.get("target_weeks") or 4)))
-    return await enqueue_course(session_id, current_user["user_id"], weeks)
+    return await enqueue_course(
+        session_id,
+        current_user["user_id"],
+        weeks,
+        curated_id=meta.get("curated_id"),
+        topic=plan.get("main_topic"),
+        triggered_by=f"course_retry:{current_user['user_id']}",
+    )
 
 
 @router.post("/courses/{session_id}/generate/cancel")
@@ -690,16 +705,35 @@ async def stream_image(filename: str, current_user: Dict[str, Any] = Depends(get
     )
 
 
+def _stream_upstream_response(resp: requests.Response, media_type: str, headers: Dict[str, str], status_code: int = 200) -> StreamingResponse:
+    def _iter_chunks():
+        try:
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            resp.close()
+
+    return StreamingResponse(
+        _iter_chunks(),
+        status_code=status_code,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
 @router.get("/media/audio/{filename:path}")
 async def stream_audio(filename: str, request: Request, current_user: Dict[str, Any] = Depends(get_current_user)):
     files = _files_client()
-    resp = await _run_sync(files.fetch_file, "audio", filename, request.headers.get("range"))
+    resp = await _run_sync(files.fetch_file, "audio", filename, request.headers.get("range"), True)
     if resp.status_code == 404:
+        resp.close()
         raise HTTPException(status_code=404, detail="Audio file not found")
     if resp.status_code >= 400:
+        resp.close()
         raise HTTPException(status_code=resp.status_code, detail="Failed to stream audio from FILES")
-    return Response(
-        content=resp.content,
+    return _stream_upstream_response(
+        resp,
         media_type=resp.headers.get("content-type", "audio/mpeg"),
         status_code=resp.status_code,
         headers=_media_cache_headers(resp),
@@ -709,13 +743,15 @@ async def stream_audio(filename: str, request: Request, current_user: Dict[str, 
 @router.get("/media/video/{filename:path}")
 async def stream_video(filename: str, request: Request, current_user: Dict[str, Any] = Depends(get_current_user)):
     files = _files_client()
-    resp = await _run_sync(files.fetch_file, "videos", filename, request.headers.get("range"))
+    resp = await _run_sync(files.fetch_file, "videos", filename, request.headers.get("range"), True)
     if resp.status_code == 404:
+        resp.close()
         raise HTTPException(status_code=404, detail="Video chapter not found")
     if resp.status_code >= 400:
+        resp.close()
         raise HTTPException(status_code=resp.status_code, detail="Failed to stream video from FILES")
-    return Response(
-        content=resp.content,
+    return _stream_upstream_response(
+        resp,
         media_type="video/mp4",
         status_code=resp.status_code,
         headers=_media_cache_headers(resp),
@@ -728,6 +764,8 @@ def _media_cache_headers(resp: requests.Response) -> Dict[str, str]:
         headers["Accept-Ranges"] = resp.headers.get("accept-ranges", "bytes")
     if resp.headers.get("content-range"):
         headers["Content-Range"] = resp.headers["content-range"]
+    if resp.headers.get("content-length"):
+        headers["Content-Length"] = resp.headers["content-length"]
     if resp.headers.get("etag"):
         headers["ETag"] = resp.headers["etag"]
     return headers
@@ -878,7 +916,7 @@ async def select_model(req: ModelSelectRequest, current_user: Dict[str, Any] = D
 
 @router.post("/admin/login")
 async def admin_login(req: AuthCredentialsRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     check_login_rate_limit("admin", client_ip, req.username)
     # 1. Platform Admin (jinvexa-admin)
     if verify_platform_admin(req.username, req.password):

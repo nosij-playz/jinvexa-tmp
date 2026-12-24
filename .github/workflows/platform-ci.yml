@@ -2,9 +2,9 @@ name: Platform CI
 
 on:
   pull_request:
-    branches: [main, jinvexa-vinayc]
+    branches: [main, jinvexa, jinvexa-vinayc]
   push:
-    branches: [main, jinvexa-vinayc]
+    branches: [main, jinvexa, jinvexa-vinayc]
 
 permissions:
   contents: read
@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install FFmpeg for video tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r App/requirements.txt -r Connectors/requirements.txt pytest
       - run: python -m compileall -q Agents App Connectors

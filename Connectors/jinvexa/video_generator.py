@@ -39,7 +39,9 @@ WIDTH = 1280
 HEIGHT = 720
 FPS = 24
 RENDER_FPS = 15  # Smooth motion-graphics generation rate (encoded to 24 fps H.264)
-MIN_AUDIO_DURATION_SECONDS = 180.0
+MIN_AUDIO_DURATION_SECONDS = 150.0
+MIN_VIDEO_DURATION_SECONDS = 180.0
+TARGET_CHAPTER_DURATION_SECONDS = max(MIN_AUDIO_DURATION_SECONDS, MIN_VIDEO_DURATION_SECONDS)
 
 # 100% White / Light Editorial Learning Palette (eye-pleasing, WCAG AA contrast)
 BG_TOP = (255, 255, 255)          # Pure crisp white
@@ -138,9 +140,9 @@ def ensure_minimum_audio_duration(audio_bytes: bytes) -> tuple[bytes, float, flo
         cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
         ]
-        if original_duration < MIN_AUDIO_DURATION_SECONDS:
-            filters = f"{filters},apad=whole_dur={MIN_AUDIO_DURATION_SECONDS}"
-            cmd.extend(["-af", filters, "-t", str(MIN_AUDIO_DURATION_SECONDS)])
+        if original_duration < TARGET_CHAPTER_DURATION_SECONDS:
+            filters = f"{filters},apad=whole_dur={TARGET_CHAPTER_DURATION_SECONDS}"
+            cmd.extend(["-af", filters, "-t", str(TARGET_CHAPTER_DURATION_SECONDS)])
         else:
             cmd.extend(["-af", filters])
         cmd.extend(["-vn", "-codec:a", "libmp3lame", "-b:a", "96k", str(padded)])
@@ -1065,12 +1067,32 @@ def _active_caption(cues: Sequence[tuple[float, float, str]], t: float, fallback
     return fallback
 
 
+def _caption_chunks_from_word_cues(word_cues: Sequence[object], max_duration: float) -> list[tuple[float, float, str]]:
+    """Group edge-tts WordBoundary cues into 12-word subtitle phrases aligned to real speech."""
+    cleaned: list[tuple[float, float, str]] = []
+    for cue in word_cues:
+        text = str(getattr(cue, "text", "") or "").strip()
+        if not text:
+            continue
+        start_s = max(0.0, min(max_duration, float(getattr(cue, "start_s", 0.0))))
+        end_s = max(start_s + 0.04, min(max_duration, float(getattr(cue, "end_s", start_s + 0.04))))
+        cleaned.append((start_s, end_s, text))
+    if not cleaned:
+        return []
+    result: list[tuple[float, float, str]] = []
+    for index in range(0, len(cleaned), 12):
+        chunk = cleaned[index:index + 12]
+        result.append((chunk[0][0], chunk[-1][1], " ".join(item[2] for item in chunk)))
+    return result
+
+
 def render_chapter_video(
     lesson_text: str,
     course_title: str,
     chapter_title: str,
     audio_bytes: bytes,
     narration_duration_seconds: float | None = None,
+    word_cues: Sequence[object] | None = None,
 ) -> tuple[bytes, bytes, float]:
     """Render a white/light-theme animated H.264 MP4 with AAC narration and captions."""
     if not audio_bytes:
@@ -1084,11 +1106,17 @@ def render_chapter_video(
         audio_duration = probe_audio_duration(audio_path)
         # The encoded narration is already padded to the chapter floor. Drive
         # frames from that exact duration so the MP4 never ends after its audio.
-        video_duration = audio_duration
+        video_duration = max(MIN_VIDEO_DURATION_SECONDS, audio_duration) if audio_duration + 0.25 < MIN_VIDEO_DURATION_SECONDS else audio_duration
         caption_duration = min(narration_duration_seconds or audio_duration, audio_duration)
 
         plain_script = _plain_text(lesson_text)[:5000]
-        cues = _caption_chunks(plain_script, caption_duration)
+        cues = (
+            _caption_chunks_from_word_cues(word_cues, caption_duration)
+            if word_cues
+            else []
+        )
+        if not cues:
+            cues = _caption_chunks(plain_script, caption_duration)
         srt_path, vtt_path = root / "captions.srt", root / "captions.vtt"
         _write_subtitles(cues, srt_path, vtt_path)
 

@@ -3,7 +3,9 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
+import logging
 import os
 import secrets
 import threading
@@ -11,10 +13,12 @@ import time
 from collections import defaultdict, deque
 from typing import Any, Dict, Optional
 
-from fastapi import Depends, HTTPException, Query, status
+from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from App.vault_client import vault_client
+
+logger = logging.getLogger("App.jinvexa.security")
 
 _EPHEMERAL_FALLBACK_KEY = secrets.token_urlsafe(32)
 _bearer = HTTPBearer(auto_error=False)
@@ -22,16 +26,92 @@ _LOGIN_WINDOW_SECONDS = 60
 _LOGIN_MAX_FAILURES = 15
 _login_failures: Dict[str, deque[float]] = defaultdict(deque)
 _login_lock = threading.Lock()
+_redis_rl_client: Any = None
+_redis_rl_init_done = False
+
+
+def _get_rate_limit_redis():
+    global _redis_rl_client, _redis_rl_init_done
+    if _redis_rl_init_done:
+        return _redis_rl_client
+    with _login_lock:
+        if _redis_rl_init_done:
+            return _redis_rl_client
+        _redis_rl_init_done = True
+        dsn = os.getenv("REDIS_URL", "").strip()
+        if not dsn:
+            return None
+        try:
+            import redis as redis_lib
+
+            client = redis_lib.Redis.from_url(dsn, socket_connect_timeout=1.5, socket_timeout=1.5, decode_responses=True)
+            client.ping()
+            _redis_rl_client = client
+        except Exception as exc:
+            logger.warning("Redis rate limiter unavailable, falling back to in-memory limiter: %s", exc)
+            _redis_rl_client = None
+    return _redis_rl_client
+
+
+def _is_trusted_proxy(peer_ip: str) -> bool:
+    if not peer_ip or peer_ip == "unknown":
+        return False
+    configured = os.getenv("TRUSTED_PROXY_IPS", "").strip()
+    if configured:
+        allowed = [item.strip() for item in configured.split(",") if item.strip()]
+        try:
+            ip = ipaddress.ip_address(peer_ip)
+            return any(ip in ipaddress.ip_network(net, strict=False) if "/" in net else peer_ip == net for net in allowed)
+        except ValueError:
+            return peer_ip in allowed
+    try:
+        ip = ipaddress.ip_address(peer_ip)
+        return ip.is_loopback or ip.is_private
+    except ValueError:
+        return False
+
+
+def get_client_ip(request: Request) -> str:
+    """Resolve the real client IP while only trusting proxy headers from trusted peers."""
+    peer_ip = request.client.host if request.client else "unknown"
+    if _is_trusted_proxy(peer_ip):
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        if forwarded_for:
+            first_hop = forwarded_for.split(",")[0].strip()
+            if first_hop:
+                return first_hop
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
+    return peer_ip
 
 
 def _login_rate_key(scope: str, client_ip: str, username: str) -> str:
-    return f"{scope}:{(client_ip or 'unknown').strip()}:{(username or '').strip().lower()}"
+    return f"jinvexa:rl:login:{scope}:{(client_ip or 'unknown').strip()}:{(username or '').strip().lower()}"
 
 
 def check_login_rate_limit(scope: str, client_ip: str, username: str) -> None:
-    """Reject repeated failed logins with 429 Too Many Requests."""
-    now = time.monotonic()
+    """Reject repeated failed logins with 429 Too Many Requests (Redis-backed when available)."""
     key = _login_rate_key(scope, client_ip, username)
+    redis_client = _get_rate_limit_redis()
+    if redis_client is not None:
+        try:
+            count = int(redis_client.get(key) or 0)
+            if count >= _LOGIN_MAX_FAILURES:
+                ttl = int(redis_client.ttl(key))
+                retry_after = max(1, ttl if ttl > 0 else _LOGIN_WINDOW_SECONDS)
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many failed login attempts. Please wait before trying again.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Redis rate-limit read failed, using in-memory fallback: %s", exc)
+
+    now = time.monotonic()
     with _login_lock:
         attempts = _login_failures.get(key)
         if not attempts:
@@ -48,8 +128,19 @@ def check_login_rate_limit(scope: str, client_ip: str, username: str) -> None:
 
 
 def record_login_failure(scope: str, client_ip: str, username: str) -> None:
-    now = time.monotonic()
     key = _login_rate_key(scope, client_ip, username)
+    redis_client = _get_rate_limit_redis()
+    if redis_client is not None:
+        try:
+            pipe = redis_client.pipeline()
+            pipe.incr(key)
+            pipe.expire(key, _LOGIN_WINDOW_SECONDS, nx=True)
+            pipe.execute()
+            return
+        except Exception as exc:
+            logger.warning("Redis rate-limit write failed, using in-memory fallback: %s", exc)
+
+    now = time.monotonic()
     with _login_lock:
         attempts = _login_failures[key]
         while attempts and now - attempts[0] > _LOGIN_WINDOW_SECONDS:
@@ -59,6 +150,13 @@ def record_login_failure(scope: str, client_ip: str, username: str) -> None:
 
 def clear_login_failures(scope: str, client_ip: str, username: str) -> None:
     key = _login_rate_key(scope, client_ip, username)
+    redis_client = _get_rate_limit_redis()
+    if redis_client is not None:
+        try:
+            redis_client.delete(key)
+            return
+        except Exception as exc:
+            logger.warning("Redis rate-limit clear failed, using in-memory fallback: %s", exc)
     with _login_lock:
         _login_failures.pop(key, None)
 

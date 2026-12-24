@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from psycopg2.extras import execute_values
+
 from Connectors.jinvexa.db_config import postgres_db
 
 logger = logging.getLogger("Connectors.jinvexa.org_store")
@@ -575,12 +577,29 @@ class OrgStore:
         return ok
 
     def import_members_csv(self, org_id: str, csv_text: str, default_password: str = "Welcome@123") -> Dict[str, Any]:
-        """Bulk import members from CSV using one pooled connection and per-row savepoints."""
+        """Bulk import members from CSV using batched execute_values (250 rows/batch) with per-row fallback on errors."""
         self.ensure_tables()
         reader = csv.DictReader(io.StringIO(csv_text.strip()))
         created: List[Dict[str, Any]] = []
         errors: List[Dict[str, Any]] = []
         now = _now_iso()
+        batch_size = 250
+        insert_batch_sql = """
+            INSERT INTO org_memberships (
+                id, org_id, user_id, username, email, full_name, password_hash,
+                role, category, external_id, department, scope_unit_ids, scope_group_ids,
+                status, created_at, updated_at
+            ) VALUES %s
+            RETURNING *
+        """
+        insert_one_sql = """
+            INSERT INTO org_memberships (
+                id, org_id, user_id, username, email, full_name, password_hash,
+                role, category, external_id, department, scope_unit_ids, scope_group_ids,
+                status, created_at, updated_at
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[]'::jsonb,'[]'::jsonb,'active',%s,%s)
+            RETURNING *
+        """
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT quota_users, status FROM organisations WHERE id = %s", (org_id,))
@@ -593,12 +612,48 @@ class OrgStore:
                     (org_id,),
                 )
                 current_count = int(cur.fetchone()["cnt"] or 0)
+                pending: List[Tuple[int, str, Tuple[Any, ...]]] = []
+
+                def _flush_batch(batch: List[Tuple[int, str, Tuple[Any, ...]]]) -> None:
+                    nonlocal current_count
+                    if not batch:
+                        return
+                    try:
+                        cur.execute("SAVEPOINT csv_batch")
+                        rows = execute_values(
+                            cur,
+                            insert_batch_sql,
+                            [item[2] for item in batch],
+                            template="(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[]'::jsonb,'[]'::jsonb,'active',%s,%s)",
+                            page_size=batch_size,
+                            fetch=True,
+                        )
+                        cur.execute("RELEASE SAVEPOINT csv_batch")
+                        current_count += len(rows)
+                        created.extend(self._safe_member(dict(r)) for r in rows)
+                    except Exception:
+                        cur.execute("ROLLBACK TO SAVEPOINT csv_batch")
+                        cur.execute("RELEASE SAVEPOINT csv_batch")
+                        for row_idx, row_user, params in batch:
+                            savepoint = f"csv_row_{row_idx}"
+                            try:
+                                cur.execute(f"SAVEPOINT {savepoint}")
+                                cur.execute(insert_one_sql, params)
+                                inserted = cur.fetchone()
+                                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                                current_count += 1
+                                created.append(self._safe_member(dict(inserted)))
+                            except Exception as exc:
+                                cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                                errors.append({"row": row_idx, "username": row_user, "error": str(exc)})
+
                 for idx, row in enumerate(reader, start=2):
                     username = (row.get("username") or row.get("email") or "").strip()
                     if not username:
                         errors.append({"row": idx, "error": "Missing username/email"})
                         continue
-                    if current_count >= quota_limit:
+                    if current_count + len(pending) >= quota_limit:
                         errors.append({
                             "row": idx,
                             "username": username,
@@ -616,32 +671,17 @@ class OrgStore:
                     department = (row.get("department") or "").strip()
                     mid = f"mem_{uuid.uuid4().hex[:10]}"
                     uid = f"orgu_{uuid.uuid4().hex[:10]}"
-                    savepoint = f"csv_row_{idx}"
-                    try:
-                        cur.execute(f"SAVEPOINT {savepoint}")
-                        cur.execute(
-                            """
-                            INSERT INTO org_memberships (
-                                id, org_id, user_id, username, email, full_name, password_hash,
-                                role, category, external_id, department, scope_unit_ids, scope_group_ids,
-                                status, created_at, updated_at
-                            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[]'::jsonb,'[]'::jsonb,'active',%s,%s)
-                            RETURNING *
-                            """,
-                            (
-                                mid, org_id, uid, username, email, full_name,
-                                _hash_password(password), role, category or "employee",
-                                external_id, department, now, now,
-                            ),
-                        )
-                        inserted = cur.fetchone()
-                        cur.execute(f"RELEASE SAVEPOINT {savepoint}")
-                        current_count += 1
-                        created.append(self._safe_member(dict(inserted)))
-                    except Exception as exc:
-                        cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
-                        cur.execute(f"RELEASE SAVEPOINT {savepoint}")
-                        errors.append({"row": idx, "username": username, "error": str(exc)})
+                    params = (
+                        mid, org_id, uid, username, email, full_name,
+                        _hash_password(password), role, category or "employee",
+                        external_id, department, now, now,
+                    )
+                    pending.append((idx, username, params))
+                    if len(pending) >= batch_size:
+                        _flush_batch(pending)
+                        pending = []
+                if pending:
+                    _flush_batch(pending)
             conn.commit()
         return {"imported_count": len(created), "error_count": len(errors), "created": created, "errors": errors}
 
