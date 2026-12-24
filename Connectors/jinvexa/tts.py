@@ -1,7 +1,18 @@
 import asyncio
 import os
 import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Tuple
+
 import edge_tts
+
+
+@dataclass(frozen=True)
+class WordCue:
+    text: str
+    start_s: float
+    end_s: float
 
 
 def markdown_to_speech(text: str) -> str:
@@ -150,3 +161,40 @@ class TextToSpeech:
         txt = self._prepare_text(txt)
         await self._generate(txt, self.voices[gender], output)
         return os.path.abspath(output)
+
+    async def synthesize_with_timings(
+        self,
+        txt: str,
+        gender: str = "female",
+        output: str = "speech.mp3",
+    ) -> Tuple[str, List[WordCue]]:
+        """Synthesize narration MP3 and capture WordBoundary cues for tight caption sync."""
+        gender = gender.lower()
+        if gender not in self.voices:
+            raise ValueError("Gender must be either 'male' or 'female'.")
+
+        clean_text = self._prepare_text(txt)
+        communicate = edge_tts.Communicate(
+            text=clean_text,
+            voice=self.voices[gender],
+            rate="-5%",
+            pitch="+2Hz",
+            volume="+5%",
+            boundary="WordBoundary",
+        )
+        cues: List[WordCue] = []
+        audio_chunks: List[bytes] = []
+        async for event in communicate.stream():
+            event_type = event.get("type")
+            if event_type == "audio":
+                audio_chunks.append(event.get("data", b""))
+            elif event_type == "WordBoundary":
+                word = str(event.get("text") or "").strip()
+                if not word:
+                    continue
+                start_s = float(event.get("offset", 0)) / 10_000_000.0
+                dur_s = max(0.04, float(event.get("duration", 0)) / 10_000_000.0)
+                cues.append(WordCue(text=word, start_s=start_s, end_s=start_s + dur_s))
+
+        Path(output).write_bytes(b"".join(audio_chunks))
+        return os.path.abspath(output), cues

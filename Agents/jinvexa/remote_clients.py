@@ -11,6 +11,26 @@ from Agents.vault_client import vault_client
 from Agents.jinvexa.models.SessionMemory import SessionMemory
 from Agents.jinvexa.models.UserProfile import UserProfile
 
+_shared_async_client: Optional[httpx.AsyncClient] = None
+
+
+def get_shared_async_client() -> httpx.AsyncClient:
+    """Return the Agents process-wide keep-alive client for async upstream calls."""
+    global _shared_async_client
+    if _shared_async_client is None or _shared_async_client.is_closed:
+        _shared_async_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=10.0),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30.0),
+        )
+    return _shared_async_client
+
+
+async def close_shared_async_client() -> None:
+    global _shared_async_client
+    if _shared_async_client is not None and not _shared_async_client.is_closed:
+        await _shared_async_client.aclose()
+    _shared_async_client = None
+
 
 def get_connectors_base_url(product: str = "jinvexa") -> str:
     services = vault_client.get_secret("jinvexa/services")
@@ -222,13 +242,13 @@ class RemoteTTSConnector:
 
     async def speak_async(self, txt: str, gender: str = "female", output: str = "speech.mp3") -> str:
         filename = Path(output).name
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(
-                f"{self.base_url}/tts",
-                json={"text": txt, "gender": gender, "filename": filename},
-            )
-            resp.raise_for_status()
-            return resp.json().get("file_path", "")
+        resp = await get_shared_async_client().post(
+            f"{self.base_url}/tts",
+            json={"text": txt, "gender": gender, "filename": filename},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        return resp.json().get("file_path", "")
 
     def speak(self, txt: str, gender: str = "female", output: str = "speech.mp3") -> str:
         filename = Path(output).name
@@ -245,7 +265,7 @@ class RemoteVideoConnector:
     """Requests narrated chapter videos from the media-capable Connectors service."""
 
     def __init__(self, product: str = "jinvexa", timeout: int = 900):
-        self.base_url = get_connectors_base_url(product)
+        self.base_url = os.environ.get("MEDIA_SERVICE_URL", "http://media-worker:8005").rstrip("/")
         self.timeout = timeout
 
     async def render_chapter(
@@ -265,7 +285,10 @@ class RemoteVideoConnector:
             "gender": gender,
             "audio_file": audio_file,
         }
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=10)) as client:
-            response = await client.post(f"{self.base_url}/video/render", json=payload)
-            response.raise_for_status()
-            return response.json()
+        response = await get_shared_async_client().post(
+            f"{self.base_url}/jinvexa/video/render",
+            json=payload,
+            timeout=httpx.Timeout(self.timeout, connect=10),
+        )
+        response.raise_for_status()
+        return response.json()

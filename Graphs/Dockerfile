@@ -2,7 +2,7 @@ FROM apache/airflow:2.10.5-python3.12
 
 USER root
 COPY Graphs/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/data && chown -R airflow:0 /opt/airflow
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh && mkdir -p /opt/airflow/dags /opt/airflow/logs /opt/airflow/data && chown -R airflow:0 /opt/airflow
 
 USER airflow
 COPY --chown=airflow:0 Graphs/jinvexa /opt/airflow/dags/jinvexa

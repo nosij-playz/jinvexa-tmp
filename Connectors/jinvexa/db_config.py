@@ -1,9 +1,12 @@
 """PostgreSQL configuration and connection manager backed by HashiCorp Vault."""
 
 from contextlib import contextmanager
+import os
+import threading
 from typing import Any, Dict, Generator, List, Optional
 
 import psycopg2
+from psycopg2.pool import ThreadedConnectionPool
 from psycopg2.extras import RealDictCursor
 
 from Connectors.vault_client import vault_client
@@ -28,6 +31,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_last_accessed ON sessions(user_id, last_accessed DESC);
 
 CREATE TABLE IF NOT EXISTS profiles (
     user_id TEXT PRIMARY KEY,
@@ -113,6 +117,8 @@ class PostgresConfig:
             return
         self._initialized = True
         self._dsn_kwargs: Dict[str, Any] = {}
+        self._pool: Optional[ThreadedConnectionPool] = None
+        self._pool_slots: Optional[threading.BoundedSemaphore] = None
         self._connected = False
         self._connection_error: Optional[str] = None
         self._connect()
@@ -140,6 +146,14 @@ class PostgresConfig:
                 "password": db_password,
                 "connect_timeout": 5,
             }
+            pool_max = max(2, min(32, int(os.getenv("JINVEXA_DB_POOL_MAX", "10"))))
+            self._pool = ThreadedConnectionPool(
+                minconn=1,
+                maxconn=pool_max,
+                cursor_factory=RealDictCursor,
+                **self._dsn_kwargs,
+            )
+            self._pool_slots = threading.BoundedSemaphore(pool_max)
             with self.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute(SCHEMA_SQL)
@@ -147,21 +161,45 @@ class PostgresConfig:
             self._connection_error = None
             print(f"✅ Postgres: Connected to {db_host}:{db_port}/{db_name} (credentials from Vault)!")
         except Exception as exc:
+            if self._pool is not None:
+                self._pool.closeall()
+                self._pool = None
+                self._pool_slots = None
             self._connected = False
             self._connection_error = str(exc)
             print(f"⚠️ Postgres: Connection failed - {exc}")
 
     @contextmanager
     def connection(self) -> Generator[psycopg2.extensions.connection, None, None]:
-        conn = psycopg2.connect(**self._dsn_kwargs, cursor_factory=RealDictCursor)
+        if self._pool is None:
+            raise psycopg2.OperationalError("PostgreSQL connection pool is not initialized")
+        slots = self._pool_slots
+        if slots is None or not slots.acquire(timeout=30):
+            raise psycopg2.OperationalError("Timed out waiting for an available PostgreSQL connection")
+        conn = None
+        discard = False
         try:
+            conn = self._pool.getconn()
             yield conn
             conn.commit()
         except Exception:
-            conn.rollback()
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    discard = True
+            raise
+        except BaseException:
+            discard = True
             raise
         finally:
-            conn.close()
+            try:
+                if conn is not None:
+                    if conn.closed:
+                        discard = True
+                    self._pool.putconn(conn, close=discard)
+            finally:
+                slots.release()
 
     def is_connected(self) -> bool:
         if not self._dsn_kwargs:
@@ -173,6 +211,13 @@ class PostgresConfig:
 
     def get_connection_error(self) -> Optional[str]:
         return self._connection_error
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.closeall()
+            self._pool = None
+        self._pool_slots = None
+        self._connected = False
 
     def get_table_names(self) -> List[str]:
         if not self.is_connected():

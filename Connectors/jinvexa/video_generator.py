@@ -39,8 +39,7 @@ WIDTH = 1280
 HEIGHT = 720
 FPS = 24
 RENDER_FPS = 15  # Smooth motion-graphics generation rate (encoded to 24 fps H.264)
-MIN_AUDIO_DURATION_SECONDS = 150.0
-MIN_VIDEO_DURATION_SECONDS = 180.0
+MIN_AUDIO_DURATION_SECONDS = 180.0
 
 # 100% White / Light Editorial Learning Palette (eye-pleasing, WCAG AA contrast)
 BG_TOP = (255, 255, 255)          # Pure crisp white
@@ -124,7 +123,7 @@ def probe_audio_duration(audio_path: Path) -> float:
 
 
 def ensure_minimum_audio_duration(audio_bytes: bytes) -> tuple[bytes, float, float]:
-    """Pad narration with trailing silence when needed; return bytes, original and final durations."""
+    """Normalize loudness (-16 LUFS, 20ms fade-in) and pad with trailing silence to 180s."""
     if not audio_bytes:
         raise ValueError("Narration audio is required")
     with tempfile.TemporaryDirectory(prefix="jinvexa-audio-floor-") as temp:
@@ -133,17 +132,19 @@ def ensure_minimum_audio_duration(audio_bytes: bytes) -> tuple[bytes, float, flo
         padded = root / "narration.mp3"
         source.write_bytes(audio_bytes)
         original_duration = probe_audio_duration(source)
-        if original_duration >= MIN_AUDIO_DURATION_SECONDS:
-            return audio_bytes, original_duration, original_duration
-        subprocess.run(
-            [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-                "-af", f"apad=whole_dur={MIN_AUDIO_DURATION_SECONDS}",
-                "-t", str(MIN_AUDIO_DURATION_SECONDS),
-                "-vn", "-codec:a", "libmp3lame", "-b:a", "96k", str(padded),
-            ],
-            check=True, capture_output=True, text=True, timeout=120,
-        )
+        # Apply gentle broadcast loudness normalization and a 20ms micro fade-in.
+        # Keep the 180s minimum floor when narration is shorter.
+        filters = "loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.02"
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+        ]
+        if original_duration < MIN_AUDIO_DURATION_SECONDS:
+            filters = f"{filters},apad=whole_dur={MIN_AUDIO_DURATION_SECONDS}"
+            cmd.extend(["-af", filters, "-t", str(MIN_AUDIO_DURATION_SECONDS)])
+        else:
+            cmd.extend(["-af", filters])
+        cmd.extend(["-vn", "-codec:a", "libmp3lame", "-b:a", "96k", str(padded)])
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=120)
         final_duration = probe_audio_duration(padded)
         if final_duration + 0.25 < MIN_AUDIO_DURATION_SECONDS:
             raise RuntimeError(f"Audio duration floor failed: {final_duration:.2f}s")
@@ -155,6 +156,8 @@ class Scene:
     title: str
     narration: str
     visual_type: str
+    chart_values: tuple[float, ...] = ()
+    code_snippet: str = ""
 
 
 def _plain_text(markdown: str) -> str:
@@ -177,13 +180,13 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
         match = re.match(r"^\s*#{1,6}\s+(.+?)\s*$", line)
         if match:
             if body:
-                sections.append((heading, " ".join(body)))
+                sections.append((heading, "\n".join(body)))
                 body = []
             heading = _plain_text(match.group(1))[:90] or heading
         elif line.strip():
-            body.append(line.strip())
+            body.append(line.rstrip())
     if body:
-        sections.append((heading, " ".join(body)))
+        sections.append((heading, "\n".join(body)))
     if not sections:
         sections = [(chapter_title or "Chapter", lesson_text or "")]
 
@@ -209,17 +212,24 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
                 )
             )
             lowered = narration.lower()
-            if any(word in lowered for word in ("step", "process", "first", "then", "sequence", "workflow", "pipeline")):
+            code_match = re.search(r"```[^\n]*\n([\s\S]*?)```", section_text)
+            code_snippet = code_match.group(1).strip() if code_match else ""
+            percentages = tuple(float(value) for value in re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)\s*%", narration))
+            if code_snippet and group_index == 0:
+                visual = "code"
+            elif any(word in section_title.lower() for word in ("recap", "summary", "takeaway", "conclusion", "review")):
+                visual = "recap"
+            elif any(word in lowered for word in ("step", "process", "first", "then", "sequence", "workflow", "pipeline")):
                 visual = "flow"
             elif any(word in lowered for word in ("network", "neuron", "layer", "connect", "architecture", "system", "node")):
                 visual = "network"
             elif any(word in lowered for word in ("compare", "versus", "vs", "difference", "whereas", "while", "contrast")):
                 visual = "compare"
-            elif any(word in lowered for word in ("data", "chart", "metric", "increase", "decrease", "percentage", "growth", "performance")):
+            elif len(percentages) >= 2 and any(word in lowered for word in ("data", "chart", "metric", "increase", "decrease", "percentage", "growth", "performance")):
                 visual = "chart"
             else:
                 visual = "concept"
-            raw.append(Scene(title[:90], narration, visual))
+            raw.append(Scene(title[:90], narration, visual, percentages[:6], code_snippet if visual == "code" else ""))
 
     if len(raw) <= max_scenes:
         return raw or [Scene(chapter_title or "Chapter", _plain_text(lesson_text) or "Lesson overview", "concept")]
@@ -229,7 +239,13 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
         start = round(index * len(raw) / max_scenes)
         end = round((index + 1) * len(raw) / max_scenes)
         chunk = raw[start:max(end, start + 1)]
-        merged.append(Scene(chunk[0].title, " ".join(scene.narration for scene in chunk), chunk[0].visual_type))
+        merged.append(Scene(
+            chunk[0].title,
+            " ".join(scene.narration for scene in chunk),
+            chunk[0].visual_type,
+            tuple(value for scene in chunk for value in scene.chart_values)[:6],
+            next((scene.code_snippet for scene in chunk if scene.code_snippet), ""),
+        ))
     return merged
 
 
@@ -503,6 +519,8 @@ def _draw_title_block(
         "network": ("SYSTEM ARCHITECTURE", ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING),
         "compare": ("KEY COMPARISON", ACCENT_INDIGO, ACCENT_INDIGO_SOFT, ACCENT_INDIGO_RING),
         "chart": ("DATA & INSIGHTS", ACCENT_BLUE, ACCENT_BLUE_SOFT, ACCENT_BLUE_RING),
+        "code": ("CODE WALKTHROUGH", ACCENT_INDIGO, ACCENT_INDIGO_SOFT, ACCENT_INDIGO_RING),
+        "recap": ("CHAPTER RECAP", ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING),
         "concept": ("CORE CONCEPT", ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING),
     }
     label, fg, bg, ring = badge_map.get(scene.visual_type, badge_map["concept"])
@@ -741,6 +759,7 @@ def _draw_chart_scene(
     points: Sequence[str],
     local_t: float,
     progress: float,
+    chart_values: Sequence[float],
 ) -> None:
     panel = (72, 268, WIDTH - 72, 536)
     p_panel = _ease_out_cubic((local_t - 0.15) / 0.6)
@@ -765,8 +784,11 @@ def _draw_chart_scene(
         gy = int(base_line - (chart_h * g / 4.0))
         draw.line((chart_left, gy, chart_right, gy), fill=(*BORDER_SUBTLE, 255) if g > 0 else (*BORDER_LIGHT, 255), width=2 if g == 0 else 1)
 
-    values = [0.38, 0.56, 0.52, 0.78, 0.94]
-    labels = ["Phase 1", "Phase 2", "Phase 3", "Phase 4", "Target"]
+    values = [max(0.0, min(100.0, value)) / 100 for value in chart_values[:6]]
+    labels = [f"Measure {index + 1}" for index in range(len(values))]
+    if not values:
+        _draw_concept_scene(canvas, points, local_t, progress)
+        return
     bar_w = 88
     span = chart_right - chart_left
     step = span / len(values)
@@ -854,6 +876,114 @@ def _draw_concept_scene(
         body_font = _font(18)
         for li, line in enumerate(_wrap(draw, points[i], body_font, card_w - 48)[:4]):
             draw.text((x + 24, y + 112 + li * 26), line, font=body_font, fill=_rgba(INK_BODY, enter))
+
+
+def _draw_code_scene(
+    canvas: Image.Image,
+    code_snippet: str,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    lines = [line.rstrip() for line in (code_snippet or "").splitlines() if line.strip()][:9]
+    if not lines:
+        _draw_concept_scene(canvas, points, local_t, progress)
+        return
+    panel = (72, 268, WIDTH - 72, 540)
+    p_panel = _ease_out_cubic((local_t - 0.12) / 0.55)
+    _draw_shadowed_card(
+        canvas,
+        panel,
+        radius=20,
+        fill=(248, 250, 252, int(255 * p_panel)),
+        outline=(*BORDER_LIGHT, int(255 * p_panel)),
+        outline_width=2,
+        shadow_alpha=0.07 * p_panel,
+        shadow_offset_y=10,
+        shadow_blur=14,
+    )
+    draw = ImageDraw.Draw(canvas)
+    # Minimal light IDE chrome header
+    draw.line((panel[0], panel[1] + 38, panel[2], panel[1] + 38), fill=_rgba(BORDER_LIGHT, p_panel), width=1)
+    for di, col in enumerate(((248, 113, 113), (251, 191, 36), (52, 211, 153))):
+        cx = panel[0] + 24 + di * 18
+        cy = panel[1] + 19
+        draw.ellipse((cx - 5, cy - 5, cx + 5, cy + 5), fill=_rgba(col, p_panel))
+    draw.text((panel[0] + 84, panel[1] + 19), "example", font=_font(12, True), fill=_rgba(INK_MUTED, p_panel), anchor="lm")
+
+    active_line = min(len(lines) - 1, int(progress * len(lines)))
+    code_font = _font(17)
+    y_start = panel[1] + 54
+    row_h = 24
+    for idx, line in enumerate(lines):
+        y = y_start + idx * row_h
+        if idx == active_line and local_t > 0.6:
+            draw.rounded_rectangle((panel[0] + 10, y - 2, panel[2] - 10, y + row_h - 3), radius=6, fill=_rgba(ACCENT_BLUE_SOFT, 0.95))
+            draw.rounded_rectangle((panel[0] + 10, y - 2, panel[0] + 14, y + row_h - 3), radius=2, fill=_rgba(ACCENT_BLUE, 1.0))
+        draw.text((panel[0] + 28, y + 10), f"{idx + 1}", font=_font(13), fill=_rgba(INK_FAINT, p_panel), anchor="lm")
+        color = ACCENT_BLUE if line.lstrip().startswith(("def ", "class ", "import ", "from ", "return ", "if ", "for ")) else (INK_MUTED if line.lstrip().startswith("#") else INK_TITLE)
+        draw.text((panel[0] + 64, y + 10), line[:86], font=code_font, fill=_rgba(color, p_panel), anchor="lm")
+
+
+def _draw_recap_scene(
+    canvas: Image.Image,
+    points: Sequence[str],
+    local_t: float,
+    progress: float,
+) -> None:
+    items = list(points[:3])
+    left, top, gap = 92, 276, 18
+    row_h = 74
+    active_idx = min(max(0, len(items) - 1), int(progress * max(1, len(items))))
+    for i, text in enumerate(items):
+        enter = _ease_out_cubic((local_t - (0.2 + i * 0.3)) / 0.65)
+        if enter <= 0.01:
+            continue
+        is_active = i == active_idx and local_t > 1.2
+        y = int(top + i * (row_h + gap) + (1.0 - enter) * 18)
+        _draw_shadowed_card(
+            canvas,
+            (left, y, WIDTH - left, y + row_h),
+            radius=16,
+            fill=(*WHITE, int(255 * enter)),
+            outline=(*ACCENT_TEAL, 200) if is_active else (*BORDER_LIGHT, int(255 * enter)),
+            outline_width=2,
+            shadow_alpha=(0.11 if is_active else 0.05) * enter,
+            shadow_offset_y=8,
+            shadow_blur=12,
+        )
+        draw = ImageDraw.Draw(canvas)
+        cx, cy = left + 34, y + row_h // 2
+        draw.ellipse((cx - 16, cy - 16, cx + 16, cy + 16), fill=_rgba(ACCENT_TEAL_SOFT, enter), outline=_rgba(ACCENT_TEAL, enter), width=2)
+        draw.line([(cx - 6, cy + 1), (cx - 1, cy + 6), (cx + 7, cy - 5)], fill=_rgba(ACCENT_TEAL, enter), width=3)
+        body_font = _font(19, is_active)
+        line = (_wrap(draw, text, body_font, WIDTH - left * 2 - 96) or [text])[0]
+        draw.text((left + 68, cy), line, font=body_font, fill=_rgba(INK_TITLE if is_active else INK_BODY, enter), anchor="lm")
+
+
+def extract_poster_frame(video_bytes: bytes, at_seconds: float = 1.2) -> bytes:
+    """Extract a PNG poster thumbnail from rendered MP4 bytes."""
+    if not video_bytes:
+        raise ValueError("Video bytes are required to extract a poster frame")
+    with tempfile.TemporaryDirectory(prefix="jinvexa-poster-") as temp:
+        root = Path(temp)
+        video_path = root / "chapter.mp4"
+        poster_path = root / "poster.png"
+        video_path.write_bytes(video_bytes)
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{max(0.0, at_seconds):.2f}",
+                "-i", str(video_path),
+                "-frames:v", "1",
+                str(poster_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return poster_path.read_bytes()
 
 
 def _draw_footer_and_captions(
@@ -952,7 +1082,9 @@ def render_chapter_video(
         audio_path = root / "narration.mp3"
         audio_path.write_bytes(audio_bytes)
         audio_duration = probe_audio_duration(audio_path)
-        video_duration = max(MIN_VIDEO_DURATION_SECONDS, audio_duration)
+        # The encoded narration is already padded to the chapter floor. Drive
+        # frames from that exact duration so the MP4 never ends after its audio.
+        video_duration = audio_duration
         caption_duration = min(narration_duration_seconds or audio_duration, audio_duration)
 
         plain_script = _plain_text(lesson_text)[:5000]
@@ -982,7 +1114,7 @@ def render_chapter_video(
             "-s", f"{WIDTH}x{HEIGHT}", "-pix_fmt", "rgb24",
             "-r", str(RENDER_FPS), "-i", "-",
             "-r", str(FPS),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+            "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "22",
             "-pix_fmt", "yuv420p",
             str(silent_video),
         ]
@@ -1035,7 +1167,11 @@ def render_chapter_video(
                     elif scene.visual_type == "compare":
                         _draw_compare_scene(frame, points, local_t, progress)
                     elif scene.visual_type == "chart":
-                        _draw_chart_scene(frame, points, local_t, progress)
+                        _draw_chart_scene(frame, points, local_t, progress, scene.chart_values)
+                    elif scene.visual_type == "code":
+                        _draw_code_scene(frame, scene.code_snippet, points, local_t, progress)
+                    elif scene.visual_type == "recap":
+                        _draw_recap_scene(frame, points, local_t, progress)
                     else:
                         _draw_concept_scene(frame, points, local_t, progress)
 

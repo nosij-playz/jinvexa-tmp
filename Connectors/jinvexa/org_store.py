@@ -98,6 +98,7 @@ class OrgStore:
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_org_members_username ON org_memberships(username);
         CREATE INDEX IF NOT EXISTS idx_org_members_org ON org_memberships(org_id);
+        CREATE INDEX IF NOT EXISTS idx_org_members_org_status_role ON org_memberships(org_id, status, role);
         CREATE TABLE IF NOT EXISTS org_groups (
             id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
@@ -196,6 +197,8 @@ class OrgStore:
             device_info TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_learning_events_org_user_type_created
+            ON learning_events(org_id, user_id, event_type, created_at DESC);
         CREATE TABLE IF NOT EXISTS org_access_tokens (
             id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
@@ -222,6 +225,7 @@ class OrgStore:
             source TEXT NOT NULL DEFAULT 'ui',
             created_at TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_org_created ON audit_logs(org_id, created_at DESC);
         """
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -571,34 +575,74 @@ class OrgStore:
         return ok
 
     def import_members_csv(self, org_id: str, csv_text: str, default_password: str = "Welcome@123") -> Dict[str, Any]:
-        """Bulk import members from CSV with row validation & detailed error report."""
+        """Bulk import members from CSV using one pooled connection and per-row savepoints."""
+        self.ensure_tables()
         reader = csv.DictReader(io.StringIO(csv_text.strip()))
         created: List[Dict[str, Any]] = []
         errors: List[Dict[str, Any]] = []
-        for idx, row in enumerate(reader, start=2):
-            username = (row.get("username") or row.get("email") or "").strip()
-            if not username:
-                errors.append({"row": idx, "error": "Missing username/email"})
-                continue
-            password = (row.get("password") or default_password).strip()
-            role = (row.get("role") or "learner").strip()
-            if role not in ("learner", "org_sub_admin", "org_viewer"):
-                role = "learner"
-            try:
-                m = self.create_member(
-                    org_id=org_id,
-                    username=username,
-                    password=password,
-                    email=(row.get("email") or "").strip(),
-                    full_name=(row.get("full_name") or row.get("name") or username).strip(),
-                    role=role,
-                    category=(row.get("category") or "employee").strip(),
-                    external_id=(row.get("external_id") or "").strip(),
-                    department=(row.get("department") or "").strip(),
+        now = _now_iso()
+        with postgres_db.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT quota_users, status FROM organisations WHERE id = %s", (org_id,))
+                org_row = cur.fetchone()
+                if not org_row:
+                    raise ValueError("Organisation not found")
+                quota_limit = int(org_row["quota_users"] or 500)
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM org_memberships WHERE org_id = %s AND status != 'removed'",
+                    (org_id,),
                 )
-                created.append(m)
-            except Exception as exc:
-                errors.append({"row": idx, "username": username, "error": str(exc)})
+                current_count = int(cur.fetchone()["cnt"] or 0)
+                for idx, row in enumerate(reader, start=2):
+                    username = (row.get("username") or row.get("email") or "").strip()
+                    if not username:
+                        errors.append({"row": idx, "error": "Missing username/email"})
+                        continue
+                    if current_count >= quota_limit:
+                        errors.append({
+                            "row": idx,
+                            "username": username,
+                            "error": f"QUOTA_USERS_EXCEEDED: Organisation user quota reached ({current_count}/{quota_limit}).",
+                        })
+                        continue
+                    password = (row.get("password") or default_password).strip()
+                    role = (row.get("role") or "learner").strip()
+                    if role not in ("learner", "org_sub_admin", "org_viewer"):
+                        role = "learner"
+                    email = (row.get("email") or "").strip()
+                    full_name = (row.get("full_name") or row.get("name") or username).strip()
+                    category = (row.get("category") or "employee").strip()
+                    external_id = (row.get("external_id") or "").strip()
+                    department = (row.get("department") or "").strip()
+                    mid = f"mem_{uuid.uuid4().hex[:10]}"
+                    uid = f"orgu_{uuid.uuid4().hex[:10]}"
+                    savepoint = f"csv_row_{idx}"
+                    try:
+                        cur.execute(f"SAVEPOINT {savepoint}")
+                        cur.execute(
+                            """
+                            INSERT INTO org_memberships (
+                                id, org_id, user_id, username, email, full_name, password_hash,
+                                role, category, external_id, department, scope_unit_ids, scope_group_ids,
+                                status, created_at, updated_at
+                            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'[]'::jsonb,'[]'::jsonb,'active',%s,%s)
+                            RETURNING *
+                            """,
+                            (
+                                mid, org_id, uid, username, email, full_name,
+                                _hash_password(password), role, category or "employee",
+                                external_id, department, now, now,
+                            ),
+                        )
+                        inserted = cur.fetchone()
+                        cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                        current_count += 1
+                        created.append(self._safe_member(dict(inserted)))
+                    except Exception as exc:
+                        cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                        errors.append({"row": idx, "username": username, "error": str(exc)})
+            conn.commit()
         return {"imported_count": len(created), "error_count": len(errors), "created": created, "errors": errors}
 
     # ==================== UNITS, GROUPS & INVITATIONS ====================

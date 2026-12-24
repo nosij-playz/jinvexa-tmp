@@ -6,7 +6,9 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
+from collections import defaultdict, deque
 from typing import Any, Dict, Optional
 
 from fastapi import Depends, HTTPException, Query, status
@@ -16,6 +18,49 @@ from App.vault_client import vault_client
 
 _EPHEMERAL_FALLBACK_KEY = secrets.token_urlsafe(32)
 _bearer = HTTPBearer(auto_error=False)
+_LOGIN_WINDOW_SECONDS = 60
+_LOGIN_MAX_FAILURES = 15
+_login_failures: Dict[str, deque[float]] = defaultdict(deque)
+_login_lock = threading.Lock()
+
+
+def _login_rate_key(scope: str, client_ip: str, username: str) -> str:
+    return f"{scope}:{(client_ip or 'unknown').strip()}:{(username or '').strip().lower()}"
+
+
+def check_login_rate_limit(scope: str, client_ip: str, username: str) -> None:
+    """Reject repeated failed logins with 429 Too Many Requests."""
+    now = time.monotonic()
+    key = _login_rate_key(scope, client_ip, username)
+    with _login_lock:
+        attempts = _login_failures.get(key)
+        if not attempts:
+            return
+        while attempts and now - attempts[0] > _LOGIN_WINDOW_SECONDS:
+            attempts.popleft()
+        if len(attempts) >= _LOGIN_MAX_FAILURES:
+            retry_after = max(1, int(_LOGIN_WINDOW_SECONDS - (now - attempts[0])))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed login attempts. Please wait before trying again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+def record_login_failure(scope: str, client_ip: str, username: str) -> None:
+    now = time.monotonic()
+    key = _login_rate_key(scope, client_ip, username)
+    with _login_lock:
+        attempts = _login_failures[key]
+        while attempts and now - attempts[0] > _LOGIN_WINDOW_SECONDS:
+            attempts.popleft()
+        attempts.append(now)
+
+
+def clear_login_failures(scope: str, client_ip: str, username: str) -> None:
+    key = _login_rate_key(scope, client_ip, username)
+    with _login_lock:
+        _login_failures.pop(key, None)
 
 
 def _b64url_encode(data: bytes) -> str:

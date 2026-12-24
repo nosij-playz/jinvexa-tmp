@@ -1,127 +1,126 @@
-# Jinvexa Developer Workflow & Git Branching Structure
+# Jinvexa Development Workflow
 
-**Status:** Active Engineering Standard  
-**Applies To:** All developers & AI-assisted coding sessions working inside `D:\Jinvexa`  
-**Core Rule:** Always inspect the latest commit `HEAD` on the current branch before editing or committing, and route **every change strictly to its matching repository and developer branch**.
+**Status:** Local workflow baseline in use
+**Repositories:** `ECHELONTECH-ORGANISATION/PLATFORM-img` and `ECHELONTECH-ORGANISATION/Jinvexa`
+**Developer branch:** `jinvexa-vinayc`
 
----
+## Repository boundaries
 
-## 1. Repository & Branch Mapping
+This workspace contains two independent Git repositories. The workspace root is `PLATFORM-img`; the nested `Jinvexa/` folder is its own repository. Always run Git commands in the repository that owns the changed files.
 
-| Layer | Local Path | GitHub Repository | Vinay's Developer Branch | Protected / Integration Branches |
-|---|---|---|---|---|
-| **Web UI (Frontend)** | `D:\Jinvexa\Jinvexa` | `ECHELONTECH-ORGANISATION/Jinvexa` | **`junvexa-vinay`** | `main` *(do not push directly without review)* |
-| **Platform (Backend, Agents, Media, DB, Docs, Infra)** | `D:\Jinvexa` *(synced via clean clone)* | `ECHELONTECH-ORGANISATION/PLATFORM-img` | **`junvexa-vinay`** | `jinvexa` (integration) / `main` *(do not push directly without review)* |
-
-> **Note on existing branch naming:** Both repositories previously had commits on `jinvexa-vinayc` (and `jinvexa` on `PLATFORM-img`). Confirm before pushing whether work should target **`junvexa-vinay`** exclusively (new standard) or be merged into `jinvexa-vinayc` / `jinvexa` / `main` via Pull Request. **Never silently push to another developer's branch.**
-
-### Strict File → Repository Routing Rules
-
-| Changed Path | Must Commit To |
-|---|---|
-| `Jinvexa/src/**`, `Jinvexa/public/**`, `Jinvexa/package.json`, `Jinvexa/nginx.conf`, `Jinvexa/Dockerfile`, `Jinvexa/vite.config.*` | **`Jinvexa`** (`junvexa-vinay`) |
-| `Agents/**`, `App/**`, `Connectors/**`, `Db/**`, `Vectors/**`, `Graphs/**`, `FILES/**`, `docs/**`, `docker-compose.yml` | **`PLATFORM-img`** (`junvexa-vinay`) |
-| `.env`, credentials, API keys, local caches, temporary test artifacts | **NEVER commit anywhere** |
-
----
-
-## 2. Mandatory "Check Latest HEAD" Protocol (Before Every Task)
-
-Before editing **any** file, committing, or pushing, **always** check the latest remote and local state in **both** repos:
-
-```powershell
-# 1. Check UI repository (Jinvexa)
-git -C D:\Jinvexa\Jinvexa fetch origin
-git -C D:\Jinvexa\Jinvexa branch --show-current
-git -C D:\Jinvexa\Jinvexa status --short
-git -C D:\Jinvexa\Jinvexa log --oneline -n 5 HEAD
-git -C D:\Jinvexa\Jinvexa log --oneline -n 5 origin/junvexa-vinay
-
-# 2. Check Platform repository (PLATFORM-img clean sync clone)
-git -C <platform_sync_path> fetch origin
-git -C <platform_sync_path> branch --show-current
-git -C <platform_sync_path> status --short
-git -C <platform_sync_path> log --oneline -n 5 HEAD
-git -C <platform_sync_path> log --oneline -n 5 origin/junvexa-vinay
-```
-
-### Guardrails
-1. **Verify branch name first:** Confirm `git branch --show-current` equals **`junvexa-vinay`**. If not, switch to or create it from the latest integration HEAD before committing.
-2. **Pull / rebase before starting:** If `origin/junvexa-vinay` is ahead of local `HEAD`, run `git pull --ff-only origin junvexa-vinay` (or `git rebase origin/junvexa-vinay` if local commits exist).
-3. **Zero force-push:** Never use `git push --force` on shared branches (`main`, `jinvexa`, `jinvexa-vinayc`, `junvexa-vinay`).
-4. **Never lose untracked/uncommitted work:** Review `git status --short` before switching branches or syncing files.
-
----
-
-## 3. Daily Development Flow Inside This System
-
-```text
-1. FETCH & CHECK HEAD   → Confirm latest commit on junvexa-vinay in both repos
-2. BUILD IN D:\Jinvexa  → Make UI edits in D:\Jinvexa\Jinvexa, platform edits in D:\Jinvexa\*
-3. REBUILD & TEST LOCAL → docker compose up -d --build --no-deps <changed_services>
-4. VERIFY               → tsc -b && vite build (UI) / unit tests & live checks (Platform)
-5. ROUTE & COMMIT       → UI changes → Jinvexa (junvexa-vinay)
-                          Backend/docs/infra → PLATFORM-img (junvexa-vinay)
-6. PUSH                 → git push origin junvexa-vinay (only to the matching repo & branch)
-7. REPORT               → Always log: repo name, branch, old HEAD → new HEAD, files changed, tests run
-```
-
-### First-Time Setup of `junvexa-vinay` (If Not Yet Created on Remote)
-```powershell
-# UI Repo
-git -C D:\Jinvexa\Jinvexa checkout -b junvexa-vinay
-git -C D:\Jinvexa\Jinvexa push -u origin junvexa-vinay
-
-# Platform Repo
-git -C <platform_sync_path> checkout -b junvexa-vinay
-git -C <platform_sync_path> push -u origin junvexa-vinay
-```
-
----
-
-## 4. Commit Message Standard (Conventional Commits)
-
-Format: `<type>(<scope>): <concise imperative summary>`
-
-| Type | When to Use | Example |
+| Repository | Files owned | Branch |
 |---|---|---|
-| `feat` | New capability | `feat(ui): add collapsible AdminSidebar and AdminTopbar` |
-| `fix` | Bug fix | `fix(video): lock scene durations to per-scene ffprobe audio` |
-| `refactor` | Code restructure, no behavior change | `refactor(org): extract DataTable bulk actions bar` |
-| `docs` | Documentation & plans only | `docs: add developer git workflow and branch standard` |
-| `test` | Unit or E2E test updates | `test(video): verify uneven scene audio-video sync` |
-| `chore` | Config, build, maintenance | `chore(docker): pin Inter and JetBrains Mono font install` |
+| `PLATFORM-img` (workspace root) | `Agents/`, `App/`, `Connectors/`, `Db/`, `Files/`, `Graphs/`, `Vectors/`, `vault/`, `docs/`, Compose and startup files | `jinvexa-vinayc` |
+| `Jinvexa` (nested repository) | UI source and assets, `package.json`, `Dockerfile`, `nginx.conf`, Vite configuration | `jinvexa-vinayc` |
 
-Keep UI commits **separate** from Platform commits—never bundle unrelated fixes into a single giant commit.
+A change to both areas needs one commit in each repository. A commit from the workspace root cannot include files owned by the nested UI repository.
 
----
+## Check state before work
 
-## 5. Sync & Merge Flow (Developer Branch → Integration → Main)
+From the workspace root:
 
-```mermaid
-flowchart LR
-    A["junvexa-vinay\n(Vinay's dev branch)"] -->|"Pull Request + CI green"| B["jinvexa / integration\n(Staging & QA)"]
-    B -->|"UAT sign-off + release tag"| C["main\n(Production)"]
+```powershell
+git status --short --branch
+git branch --show-current
+git log -1 --format="%h %an %s"
+
+git -C Jinvexa status --short --branch
+git -C Jinvexa branch --show-current
+git -C Jinvexa log -1 --format="%h %an %s"
 ```
 
-- **Developer branch (`junvexa-vinay`):** All daily development, fixes, and commits go here first.
-- **Integration (`jinvexa` / `jinvexa-vinayc`):** Updated via fast-forward or Pull Request after local build + tests pass.
-- **Production (`main`):** Updated only from verified, tested commits with green checks and explicit release approval.
+Fetch and fast-forward both repositories before treating the remote state as current:
 
----
+```powershell
+git fetch origin jinvexa-vinayc
+git pull --ff-only origin jinvexa-vinayc
 
-## 6. Pre-Commit & Pre-Push Checklist
-
-Every commit/push session must verify:
-
-```text
-[ ] Latest HEAD checked via `git fetch origin` + `git log -n 5` on current branch
-[ ] Current branch confirmed as `junvexa-vinay` (for Vinay's work)
-[ ] UI files staged ONLY in `ECHELONTECH-ORGANISATION/Jinvexa`
-[ ] Backend/Agents/Connectors/DB/Vectors/Graphs/Docs staged ONLY in `ECHELONTECH-ORGANISATION/PLATFORM-img`
-[ ] No `.env`, secrets, API keys, temp files, or debug dumps staged
-[ ] Relevant containers rebuilt and verified (`tsc -b && vite build` / unit tests)
-[ ] Commit message follows Conventional Commits format
-[ ] Pushed cleanly without `--force`
-[ ] Summary logged with Repo, Branch, Commit SHA (old → new), and verification result
+git -C Jinvexa fetch origin jinvexa-vinayc
+git -C Jinvexa pull --ff-only origin jinvexa-vinayc
 ```
+
+If a fetch or pull fails, report the error and do not assume the local tracking ref is current. Check the branch and worktree status before switching branches. Preserve local edits; do not reset or overwrite them to make a checkout succeed.
+
+## Docker Desktop on this workstation
+
+Docker Desktop is installed under `E:\DockerDesktop\app`; its WSL data directory is `E:\DockerDesktop\wsl`. Start it from PowerShell when needed:
+
+```powershell
+Start-Process -FilePath 'E:\DockerDesktop\app\Docker Desktop.exe' -WindowStyle Hidden
+docker info
+```
+
+Do not remove or recreate the Docker WSL data directory to resolve a startup error. Check the Docker Desktop process, WSL status, and daemon endpoint first. The app's `com.docker.service` can be running while the Linux engine is still unavailable.
+
+## Edit, build, and verify
+
+1. Keep each change in its owning repository.
+2. Check the UI independently with its package script from the nested repository:
+
+   ```powershell
+   Push-Location Jinvexa
+   npm install
+   npm run build
+   Pop-Location
+   ```
+
+   `npm run build` runs `tsc -b` followed by `vite build`. If a lockfile is added later, use `npm ci` for clean installs. Review any generated lockfile and include it only when the dependency change is intentional.
+
+3. Validate the Compose file and rebuild the changed service from the workspace root. The UI service is named `jinvexa`:
+
+   ```powershell
+   docker compose config --quiet
+   docker compose up -d --build jinvexa
+   docker compose ps
+   ```
+
+   Course generation uses `redis` + `course-worker`; video rendering uses `media-worker`. Rebuild those services with `docker compose up -d --build redis course-worker media-worker app agents` when changing that pipeline. Use `docker compose up -d --build` for an integrated stack build.
+
+   For backend or infrastructure changes, use `docker compose up -d --build <service>` with the actual service name from `docker-compose.yml`. Omit `--no-deps` when changed services need their dependencies started or updated.
+
+4. Check container health with `docker compose ps`; inspect relevant output with `docker compose logs --tail 100 <service>`. Open the UI at `http://localhost:3000` and exercise the affected flow. Run automated checks when requested or when the change calls for them; report checks that were unavailable.
+5. Review the full diff before staging. Stage only requested files and inspect the staged diff for credentials, local state, generated artifacts, and unrelated changes.
+
+## Commit and push
+
+Create a separate commit in each repository only when the user asks for a commit. Use a Conventional Commit message such as `fix(files): route nested media files correctly` or `fix(player): refresh cached chapter videos`.
+
+Platform example:
+
+```powershell
+git add <platform-paths>
+git diff --cached --check
+git diff --cached
+git commit -m "fix(scope): describe the platform change"
+```
+
+UI example:
+
+```powershell
+git -C Jinvexa add <ui-paths>
+git -C Jinvexa diff --cached --check
+git -C Jinvexa diff --cached
+git -C Jinvexa commit -m "fix(scope): describe the UI change"
+```
+
+Push only when the user explicitly asks for a push. Confirm the current branch, cleanly review the commit range, and push each repository separately to `jinvexa-vinayc`:
+
+```powershell
+git status --short --branch
+git log --oneline origin/jinvexa-vinayc..HEAD
+git push origin jinvexa-vinayc
+
+git -C Jinvexa status --short --branch
+git -C Jinvexa log --oneline origin/jinvexa-vinayc..HEAD
+git -C Jinvexa push origin jinvexa-vinayc
+```
+
+Never force-push. Do not substitute `jinvexa`, `main`, or another developer branch. If a push is rejected because the branch moved, fetch and integrate the latest remote commit before retrying.
+
+## Files that must stay local
+
+Never commit `.env` files, API keys, Vault data, access tokens, browser profiles, crash dumps, caches, generated media, local databases, or temporary artifacts. Keep these out of both repositories.
+
+## Report work clearly
+
+For each repository changed, report its branch, old and new commit IDs, files changed, and checks performed. State separately whether changes are only local, committed, or pushed. Do not create an empty commit for a repository with no changes.

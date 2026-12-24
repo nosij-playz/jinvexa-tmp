@@ -149,11 +149,11 @@ This plan organizes the remaining work into **4 tiers** and **3 focused sprints*
 
 ## 6. Known Small Bugs (Fix First — Sprint 1 Day 1)
 
-- [ ] Fix transient **`401`** logged during learner sign-out (clear polling queries before dropping auth token).
-- [ ] Fix **Ask AI** markdown table displaying `username` instead of `full_name` in org member listings.
-- [ ] Migrate/relabel legacy pre-generated courses carrying old `Reading + Audio + Video` metadata tags.
-- [ ] Add **Regenerate Course** action on already-generated courses in `CourseOverviewPage.tsx`.
-- [ ] Complete live Chrome visual pass on the latest exact-duration display (`formatCourseDuration`) and removed weeks dropdown.
+- [x] Fix transient **`401`** logged during learner sign-out (clear polling queries before dropping auth token).
+- [x] Fix **Ask AI** markdown table displaying `username` instead of `full_name` in org member listings.
+- [x] Migrate/relabel legacy pre-generated courses carrying old `Reading + Audio + Video` metadata tags (normalized on read in `App/jinvexa/router.py` based on stored media assets).
+- [x] Add **Regenerate Course** action on already-generated courses in `CourseOverviewPage.tsx`.
+- [ ] Complete live Chrome visual pass on the latest exact-duration display (`formatCourseDuration`) and removed weeks dropdown (requires running Docker stack).
 
 ---
 

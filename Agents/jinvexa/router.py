@@ -17,6 +17,7 @@ from Agents.jinvexa.config_loader import Config
 from Agents.jinvexa.models.UserProfile import UserProfile
 from Agents.jinvexa.instructions import INSTRUCTIONS_DIR
 from Agents.jinvexa.remote_clients import (
+    get_shared_async_client,
     RemoteMemoryHandler,
     RemoteDataExtractor,
     RemoteTTSConnector,
@@ -244,25 +245,24 @@ class MultiProviderLLMClient:
             sem = asyncio.Semaphore(self._max_concurrency)
             self._semaphores[loop] = sem
         async with sem:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-                if resp.status_code == 429:
-                    wait_s = self._parse_retry_after(resp)
-                    self.tracker.record_rate_limit(model, cooldown_seconds=wait_s, reason="HTTP 429 rate limit")
-                    raise RuntimeError(f"HTTP 429 rate limit on {model} (cooldown {int(wait_s)}s)")
-                if resp.status_code >= 400:
-                    self.tracker.record_error(model, f"HTTP {resp.status_code}")
-                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-                data = resp.json()
-                content = data["choices"][0]["message"].get("content")
-                if not content or not str(content).strip():
-                    self.tracker.record_error(model, "Empty response")
-                    raise RuntimeError(f"Empty content returned by model '{model}'")
+            resp = await get_shared_async_client().post(url, headers=headers, json=payload, timeout=self.timeout)
+            if resp.status_code == 429:
+                wait_s = self._parse_retry_after(resp)
+                self.tracker.record_rate_limit(model, cooldown_seconds=wait_s, reason="HTTP 429 rate limit")
+                raise RuntimeError(f"HTTP 429 rate limit on {model} (cooldown {int(wait_s)}s)")
+            if resp.status_code >= 400:
+                self.tracker.record_error(model, f"HTTP {resp.status_code}")
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+            data = resp.json()
+            content = data["choices"][0]["message"].get("content")
+            if not content or not str(content).strip():
+                self.tracker.record_error(model, "Empty response")
+                raise RuntimeError(f"Empty content returned by model '{model}'")
 
-                total_tokens = int((data.get("usage") or {}).get("total_tokens") or estimated_tokens)
-                self.tracker.record_success(model, total_tokens)
-                self._inspect_rate_limit_headers(model, resp)
-                return str(content)
+            total_tokens = int((data.get("usage") or {}).get("total_tokens") or estimated_tokens)
+            self.tracker.record_success(model, total_tokens)
+            self._inspect_rate_limit_headers(model, resp)
+            return str(content)
 
     def _inspect_rate_limit_headers(self, model: str, resp: httpx.Response) -> None:
         """Proactively cool down a model when provider headers report near-zero remaining quota."""

@@ -3,3 +3,4 @@ uvicorn[standard]
 httpx
 requests
 python-multipart
+arq>=0.26,<1

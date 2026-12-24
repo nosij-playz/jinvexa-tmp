@@ -1,12 +1,13 @@
 """FastAPI BFF router for the Jinvexa web GUI and API clients mounted at /api/v1/jinvexa."""
 
 from dataclasses import asdict
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
 import requests
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -19,11 +20,15 @@ from App.jinvexa.clients import (
     UserProfile,
 )
 from App.jinvexa.graphs_client import graphs_client
+from App.jinvexa.course_jobs import cancel_course, enqueue_course, get_course_job
 from App.jinvexa.security import (
+    check_login_rate_limit,
+    clear_login_failures,
     create_access_token,
     get_admin_user,
     get_any_admin_user,
     get_current_user,
+    record_login_failure,
     verify_platform_admin,
 )
 
@@ -31,6 +36,18 @@ CONNECTORS_BASE = "http://connectors:8002/jinvexa"
 VECTORS_BASE = "http://vectors:8004/jinvexa"
 
 router = APIRouter(prefix="/api/v1/jinvexa", tags=["jinvexa"])
+
+
+async def _load_manifests(backend: BackendClient, session_ids: List[str], limit: int = 8) -> Dict[str, Dict[str, Any]]:
+    """Fetch manifests concurrently with a small cap while preserving result mapping."""
+    semaphore = asyncio.Semaphore(limit)
+
+    async def load(session_id: str) -> tuple[str, Dict[str, Any]]:
+        async with semaphore:
+            manifest = await _run_sync(backend.get_manifest, session_id)
+            return session_id, manifest if isinstance(manifest, dict) else {}
+
+    return dict(await asyncio.gather(*(load(session_id) for session_id in session_ids)))
 
 
 def _auth_client() -> AuthClient:
@@ -158,10 +175,13 @@ class ModelSelectRequest(BaseModel):
 # ==================== AUTH & PROFILE ====================
 
 @router.post("/auth/login")
-async def login(req: AuthCredentialsRequest):
+async def login(req: AuthCredentialsRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    check_login_rate_limit("learner", client_ip, req.username)
     auth = _auth_client()
     user_id = await _run_sync(auth.authenticate, req.username, req.password)
     if user_id:
+        clear_login_failures("learner", client_ip, req.username)
         token = create_access_token(user_id=user_id, username=req.username, role="learner")
         return {
             "access_token": token,
@@ -179,7 +199,9 @@ async def login(req: AuthCredentialsRequest):
 
     member = await _run_sync(_org_learner_auth)
     if not member:
+        record_login_failure("learner", client_ip, req.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
+    clear_login_failures("learner", client_ip, req.username)
     token = create_access_token(
         user_id=member["user_id"],
         username=member["username"],
@@ -419,12 +441,15 @@ async def list_free_catalog(current_user: Dict[str, Any] = Depends(get_current_u
     backend = _backend_client()
     # Catalog courses are owned by system/admin user_id="1" with session_id prefix "catalog_"
     sessions = await _run_sync(backend.get_user_sessions, "1", 200)
+    catalog_sessions = [
+        s for s in sessions
+        if s.session_id.startswith("catalog_") or (isinstance(s.metadata, dict) and s.metadata.get("is_free_catalog"))
+    ]
+    manifests = await _load_manifests(backend, [s.session_id for s in catalog_sessions])
     catalog: List[Dict[str, Any]] = []
-    for s in sessions:
+    for s in catalog_sessions:
         meta = s.metadata if isinstance(s.metadata, dict) else {}
-        if not (s.session_id.startswith("catalog_") or meta.get("is_free_catalog")):
-            continue
-        manifest = await _run_sync(backend.get_manifest, s.session_id)
+        manifest = manifests.get(s.session_id, {})
         watch_order = manifest.get("watch_order", []) if isinstance(manifest, dict) else []
         plan = s.learning_plan or {}
         audio_count = sum(1 for item in watch_order if item.get("audio_file"))
@@ -467,11 +492,14 @@ async def list_courses(current_user: Dict[str, Any] = Depends(get_current_user))
     backend = _backend_client()
     uid = current_user["user_id"]
     sessions = await _run_sync(backend.get_user_sessions, uid, 50)
+    course_sessions = [
+        s for s in sessions
+        if not (s.session_id.startswith("catalog_") or (isinstance(s.metadata, dict) and s.metadata.get("is_free_catalog")))
+    ]
+    manifests = await _load_manifests(backend, [s.session_id for s in course_sessions])
     courses: List[Dict[str, Any]] = []
-    for s in sessions:
-        if s.session_id.startswith("catalog_") or (isinstance(s.metadata, dict) and s.metadata.get("is_free_catalog")):
-            continue
-        manifest = await _run_sync(backend.get_manifest, s.session_id)
+    for s in course_sessions:
+        manifest = manifests.get(s.session_id, {})
         watch_order = manifest.get("watch_order", []) if isinstance(manifest, dict) else []
         video_count = sum(1 for item in watch_order if item.get("video_file"))
         plan = s.learning_plan or {}
@@ -513,14 +541,13 @@ class CourseGenerateBody(BaseModel):
     target_weeks: Optional[int] = None
 
 
-@router.post("/courses/{session_id}/generate")
+@router.post("/courses/{session_id}/generate", status_code=status.HTTP_202_ACCEPTED)
 async def generate_course(
     session_id: str,
     body: Optional[CourseGenerateBody] = None,
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     backend = _backend_client()
-    agents = _agents_client()
     session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
     meta = session.metadata if isinstance(session.metadata, dict) else {}
     plan = session.learning_plan if isinstance(session.learning_plan, dict) else {}
@@ -530,38 +557,37 @@ async def generate_course(
         else (meta.get("target_weeks") or plan.get("target_weeks") or 4)
     )
     weeks = max(1, min(16, int(raw_weeks)))
-    result = await _run_async(agents.generate_course(session_id, target_weeks=weeks))
-    # Trigger Airflow DAG 3 (course_quality_check) + DAG 4 (course_image_pipeline)
-    dag_trigger = await _run_sync(
-        graphs_client.trigger_dag,
-        "course_quality_check",
-        {
-            "session_id": session_id,
-            "curated_id": meta.get("curated_id"),
-            "triggered_by": f"course_generate:{current_user['user_id']}",
-        },
-    )
-    img_dag_trigger = await _run_sync(
-        graphs_client.trigger_dag,
-        "course_image_pipeline",
-        {
-            "session_id": session_id,
-            "topic": (session.learning_plan or {}).get("main_topic"),
-            "triggered_by": f"course_generate:{current_user['user_id']}",
-        },
-    )
-    if isinstance(result, dict):
-        result["quality_check_dag"] = dag_trigger
-        result["image_pipeline_dag"] = img_dag_trigger
-    return result
+    job = await enqueue_course(session_id, current_user["user_id"], weeks)
+    return {"job_id": job["job_id"], "session_id": session_id, "status": job["status"], "progress": job.get("progress", 0)}
 
 
 @router.get("/courses/{session_id}/status")
 async def get_course_status(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     backend = _backend_client()
-    agents = _agents_client()
     await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
-    return await _run_async(agents.get_teaching_status(session_id))
+    job = await get_course_job(session_id, current_user["user_id"])
+    if job:
+        return job
+    return {"session_id": session_id, "status": "idle", "progress": 0}
+
+
+@router.post("/courses/{session_id}/generate/retry", status_code=status.HTTP_202_ACCEPTED)
+async def retry_course_generation(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    backend = _backend_client()
+    session = await _run_sync(_require_owned_session, backend, session_id, current_user["user_id"])
+    meta = session.metadata if isinstance(session.metadata, dict) else {}
+    plan = session.learning_plan if isinstance(session.learning_plan, dict) else {}
+    weeks = max(1, min(16, int(meta.get("target_weeks") or plan.get("target_weeks") or 4)))
+    return await enqueue_course(session_id, current_user["user_id"], weeks)
+
+
+@router.post("/courses/{session_id}/generate/cancel")
+async def cancel_course_generation(session_id: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+    await _run_sync(_require_owned_session, _backend_client(), session_id, current_user["user_id"])
+    job = await cancel_course(session_id, current_user["user_id"])
+    if not job:
+        raise HTTPException(status_code=404, detail="No course generation job was found")
+    return job
 
 
 @router.delete("/courses/{session_id}")
@@ -587,11 +613,18 @@ async def get_course_curriculum(session_id: str, current_user: Dict[str, Any] = 
         enriched = dict(item)
         enriched["index"] = idx
         audio_file = item.get("audio_file") or ""
-        enriched["audio_url"] = f"/api/v1/jinvexa/media/audio/{Path(audio_file).name}" if audio_file else None
         video_file = item.get("video_file") or ""
+        # Old manifests may carry combined labels such as "Reading + Audio + Video".
+        # Playback needs one canonical type based on assets that were actually stored.
+        enriched["content_type"] = "video" if video_file else "audio" if audio_file else "text"
+        enriched["has_audio"] = bool(audio_file)
+        enriched["has_video"] = bool(video_file)
+        enriched["audio_url"] = f"/api/v1/jinvexa/media/audio/{Path(audio_file).name}" if audio_file else None
         captions_file = item.get("captions_file") or ""
+        poster_file = item.get("poster_file") or ""
         enriched["video_url"] = f"/api/v1/jinvexa/media/video/{Path(video_file).name}" if video_file else None
         enriched["captions_url"] = f"/api/v1/jinvexa/media/captions/{Path(captions_file).name}" if captions_file else None
+        enriched["poster_url"] = f"/api/v1/jinvexa/media/images/{Path(poster_file).name}" if poster_file else None
         lessons.append(enriched)
     meta = session.metadata if isinstance(session.metadata, dict) else {}
     plan = session.learning_plan if isinstance(session.learning_plan, dict) else {}
@@ -618,6 +651,7 @@ async def get_course_curriculum(session_id: str, current_user: Dict[str, Any] = 
         "gap_analysis": session.gap_analysis,
         "concepts": session.concepts,
         "lessons": lessons,
+        "is_free_catalog": bool(meta.get("is_free_catalog") or session.session_id.startswith("catalog_")),
         "is_expired": bool(isinstance(session.metadata, dict) and session.metadata.get("is_expired", False)),
         "expired_date": session.metadata.get("expired_date") if isinstance(session.metadata, dict) else None,
         "quality_check": session.metadata.get("quality_check") if isinstance(session.metadata, dict) else None,
@@ -657,9 +691,9 @@ async def stream_image(filename: str, current_user: Dict[str, Any] = Depends(get
 
 
 @router.get("/media/audio/{filename:path}")
-async def stream_audio(filename: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+async def stream_audio(filename: str, request: Request, current_user: Dict[str, Any] = Depends(get_current_user)):
     files = _files_client()
-    resp = await _run_sync(files.fetch_file, "audio", filename)
+    resp = await _run_sync(files.fetch_file, "audio", filename, request.headers.get("range"))
     if resp.status_code == 404:
         raise HTTPException(status_code=404, detail="Audio file not found")
     if resp.status_code >= 400:
@@ -667,14 +701,15 @@ async def stream_audio(filename: str, current_user: Dict[str, Any] = Depends(get
     return Response(
         content=resp.content,
         media_type=resp.headers.get("content-type", "audio/mpeg"),
-        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
+        status_code=resp.status_code,
+        headers=_media_cache_headers(resp),
     )
 
 
 @router.get("/media/video/{filename:path}")
-async def stream_video(filename: str, current_user: Dict[str, Any] = Depends(get_current_user)):
+async def stream_video(filename: str, request: Request, current_user: Dict[str, Any] = Depends(get_current_user)):
     files = _files_client()
-    resp = await _run_sync(files.fetch_file, "videos", filename)
+    resp = await _run_sync(files.fetch_file, "videos", filename, request.headers.get("range"))
     if resp.status_code == 404:
         raise HTTPException(status_code=404, detail="Video chapter not found")
     if resp.status_code >= 400:
@@ -682,8 +717,20 @@ async def stream_video(filename: str, current_user: Dict[str, Any] = Depends(get
     return Response(
         content=resp.content,
         media_type="video/mp4",
-        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
+        status_code=resp.status_code,
+        headers=_media_cache_headers(resp),
     )
+
+
+def _media_cache_headers(resp: requests.Response) -> Dict[str, str]:
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if resp.status_code == 206 or resp.headers.get("accept-ranges"):
+        headers["Accept-Ranges"] = resp.headers.get("accept-ranges", "bytes")
+    if resp.headers.get("content-range"):
+        headers["Content-Range"] = resp.headers["content-range"]
+    if resp.headers.get("etag"):
+        headers["ETag"] = resp.headers["etag"]
+    return headers
 
 
 @router.get("/media/captions/{filename:path}")
@@ -830,9 +877,12 @@ async def select_model(req: ModelSelectRequest, current_user: Dict[str, Any] = D
 # ==================== PLATFORM ADMIN & GRAPHS (AIRFLOW) ====================
 
 @router.post("/admin/login")
-async def admin_login(req: AuthCredentialsRequest):
+async def admin_login(req: AuthCredentialsRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    check_login_rate_limit("admin", client_ip, req.username)
     # 1. Platform Admin (jinvexa-admin)
     if verify_platform_admin(req.username, req.password):
+        clear_login_failures("admin", client_ip, req.username)
         token = create_access_token(
             user_id="platform-admin",
             username=req.username.strip(),
@@ -866,10 +916,12 @@ async def admin_login(req: AuthCredentialsRequest):
 
     member = await _run_sync(_org_admin_auth)
     if not member:
+        record_login_failure("admin", client_ip, req.username)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid admin credentials",
         )
+    clear_login_failures("admin", client_ip, req.username)
     token = create_access_token(
         user_id=member["user_id"],
         username=member["username"],

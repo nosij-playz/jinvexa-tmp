@@ -344,6 +344,7 @@ class TeachingAgent(BaseAgent):
 
             video_file = None
             captions_file = None
+            poster_file = None
             video_duration = None
             audio_duration = None
             video_status = "skipped"
@@ -359,6 +360,7 @@ class TeachingAgent(BaseAgent):
                     )
                     video_file = video_result.get("video_file")
                     captions_file = video_result.get("captions_file")
+                    poster_file = video_result.get("poster_file")
                     video_duration = video_result.get("duration_seconds")
                     audio_duration = video_result.get("audio_duration_seconds")
                     audio_file = video_result.get("audio_file") or audio_file
@@ -382,6 +384,7 @@ class TeachingAgent(BaseAgent):
                 "audio_file": audio_file,
                 "video_file": video_file,
                 "captions_file": captions_file,
+                "poster_file": poster_file,
                 "video_duration_seconds": video_duration,
                 "audio_duration_seconds": audio_duration,
                 "video_status": video_status,
@@ -556,6 +559,7 @@ Lesson:
                     "audio_file": lesson.get("audio_file", ""),
                     "video_file": lesson.get("video_file", ""),
                     "captions_file": lesson.get("captions_file", ""),
+                    "poster_file": lesson.get("poster_file", ""),
                     "video_duration_seconds": lesson.get("video_duration_seconds"),
                     "audio_duration_seconds": lesson.get("audio_duration_seconds"),
                     "video_status": lesson.get("video_status", "not_configured"),
