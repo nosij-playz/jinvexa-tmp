@@ -44,6 +44,7 @@ OUTPUT_HEIGHT = 1080
 FPS = 30
 RENDER_FPS = 30  # Native 1:1 30 fps rendering (zero frame-duplication judder)
 DEFAULT_MARKETING_URL = os.getenv("JINVEXA_MARKETING_URL", "https://your-jinvexa-domain.com")
+DEFAULT_OUTRO_VIDEO_PATH = Path(os.getenv("JINVEXA_OUTRO_VIDEO_PATH", "/app/Connectors/assets/marketing_outro.mp4"))
 MIN_AUDIO_DURATION_SECONDS = 150.0
 MIN_VIDEO_DURATION_SECONDS = 180.0
 TARGET_CHAPTER_DURATION_SECONDS = max(MIN_AUDIO_DURATION_SECONDS, MIN_VIDEO_DURATION_SECONDS)
@@ -1189,6 +1190,46 @@ def _caption_chunks_from_word_cues(word_cues: Sequence[object], max_duration: fl
     return result
 
 
+def _append_custom_outro_video(main_mp4: Path, outro_mp4: Path, output_mp4: Path) -> float:
+    """Seamlessly normalize and append an external AI-generated outro MP4 (e.g. Veo 3) at 1080p 30fps."""
+    has_outro_audio = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type",
+         "-of", "csv=p=0", str(outro_mp4)],
+        capture_output=True, text=True, timeout=15,
+    ).stdout.strip() != ""
+    outro_dur = probe_audio_duration(outro_mp4)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(main_mp4), "-i", str(outro_mp4)]
+    if has_outro_audio:
+        fc = (
+            "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=white,fps=30,setsar=1,format=yuv420p[v0];"
+            "[1:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=white,fps=30,setsar=1,format=yuv420p[v1];"
+            "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+            "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+            "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"
+        )
+    else:
+        fc = (
+            "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=white,fps=30,setsar=1,format=yuv420p[v0];"
+            "[1:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=white,fps=30,setsar=1,format=yuv420p[v1];"
+            "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+            f"anullsrc=r=48000:cl=stereo[asil];[asil]atrim=0:{outro_dur:.3f},asetpts=PTS-STARTPTS[a1];"
+            "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"
+        )
+    cmd.extend([
+        "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p", "-g", "60",
+        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+        str(output_mp4),
+    ])
+    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=180)
+    return probe_audio_duration(output_mp4)
+
+
 def _draw_marketing_outro(
     canvas: Image.Image,
     local_t: float,
@@ -1329,7 +1370,8 @@ def render_chapter_video(
 
     video_theme = select_theme(course_title, chapter_title, theme_name=theme)
     scenes = plan_scenes(lesson_text, chapter_title)
-    outro_dur = max(0.0, float(outro_seconds)) if append_marketing_outro else 0.0
+    use_external_outro = bool(append_marketing_outro and DEFAULT_OUTRO_VIDEO_PATH.exists())
+    outro_dur = max(0.0, float(outro_seconds)) if (append_marketing_outro and not use_external_outro) else 0.0
     resolved_url = (marketing_url or DEFAULT_MARKETING_URL).strip()
     with tempfile.TemporaryDirectory(prefix="jinvexa-video-") as temp:
         root = Path(temp)
@@ -1516,4 +1558,8 @@ def render_chapter_video(
             check=True, capture_output=True, text=True,
             timeout=max(180, int(video_duration * 6)),
         )
+        if use_external_outro:
+            final_with_outro = root / "chapter_with_outro.mp4"
+            final_dur = _append_custom_outro_video(output_path, DEFAULT_OUTRO_VIDEO_PATH, final_with_outro)
+            return final_with_outro.read_bytes(), vtt_path.read_bytes(), final_dur
         return output_path.read_bytes(), vtt_path.read_bytes(), video_duration
