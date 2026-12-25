@@ -69,6 +69,11 @@ async def yt_credentials_status(_admin: Dict[str, Any] = Depends(get_admin_user)
     return await run_in_threadpool(lambda: _handle(requests.get(f"{CONNECTORS_YT}/credentials-status", timeout=10)))
 
 
+@router.get("/analytics")
+async def yt_analytics(_admin: Dict[str, Any] = Depends(get_admin_user)):
+    return await run_in_threadpool(lambda: _handle(requests.get(f"{CONNECTORS_YT}/analytics", timeout=20)))
+
+
 @router.get("/series")
 async def list_yt_series(_admin: Dict[str, Any] = Depends(get_admin_user)):
     return await run_in_threadpool(lambda: _handle(requests.get(f"{CONNECTORS_YT}/series", timeout=15)))

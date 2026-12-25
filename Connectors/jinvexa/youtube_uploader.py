@@ -244,3 +244,64 @@ def delete_youtube_video(video_id: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning("Failed to delete YouTube video %s: %s", vid, exc)
         return {"deleted": False, "configured": True, "video_id": vid, "error": str(exc)}
+
+
+def fetch_channel_analytics(video_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Fetch live YouTube channel stats, playlists, and per-video view/like/comment counts."""
+    status = youtube_credentials_status()
+    if not status["configured"]:
+        return {"configured": False, "channel": None, "playlists": [], "videos": {}}
+    try:
+        yt = _build_service()
+        ch_res = yt.channels().list(part="snippet,statistics,status", mine=True).execute()
+        ch_items = ch_res.get("items") or []
+        channel = None
+        if ch_items:
+            c = ch_items[0]
+            stats = c.get("statistics") or {}
+            snip = c.get("snippet") or {}
+            channel = {
+                "id": c.get("id", ""),
+                "title": snip.get("title", "Jinvexa"),
+                "custom_url": snip.get("customUrl", ""),
+                "url": f"https://www.youtube.com/{snip.get('customUrl')}" if snip.get("customUrl") else f"https://www.youtube.com/channel/{c.get('id', '')}",
+                "thumbnail": ((snip.get("thumbnails") or {}).get("default") or {}).get("url", ""),
+                "subscribers": int(stats.get("subscriberCount") or 0),
+                "views": int(stats.get("viewCount") or 0),
+                "videos": int(stats.get("videoCount") or 0),
+            }
+
+        pl_res = yt.playlists().list(part="snippet,status,contentDetails", mine=True, maxResults=50).execute()
+        playlists = [
+            {
+                "id": p["id"],
+                "title": p["snippet"]["title"],
+                "privacy": (p.get("status") or {}).get("privacyStatus", "public"),
+                "item_count": int((p.get("contentDetails") or {}).get("itemCount") or 0),
+            }
+            for p in (pl_res.get("items") or [])
+        ]
+
+        video_stats: Dict[str, Dict[str, Any]] = {}
+        clean_ids = [v.strip() for v in (video_ids or []) if v and v.strip()]
+        for i in range(0, len(clean_ids), 50):
+            batch = clean_ids[i:i + 50]
+            vres = yt.videos().list(part="statistics,status", id=",".join(batch)).execute()
+            for v in (vres.get("items") or []):
+                st = v.get("statistics") or {}
+                video_stats[v["id"]] = {
+                    "views": int(st.get("viewCount") or 0),
+                    "likes": int(st.get("likeCount") or 0),
+                    "comments": int(st.get("commentCount") or 0),
+                    "privacy": (v.get("status") or {}).get("privacyStatus", "private"),
+                }
+
+        return {
+            "configured": True,
+            "channel": channel,
+            "playlists": playlists,
+            "videos": video_stats,
+        }
+    except Exception as exc:
+        logger.warning("Failed to fetch YouTube analytics: %s", exc)
+        return {"configured": True, "error": str(exc), "channel": None, "playlists": [], "videos": {}}

@@ -11,7 +11,7 @@ from Connectors.jinvexa.files_client import FilesContainerClient
 
 files_client = FilesContainerClient()
 from Connectors.jinvexa.youtube_store import youtube_store
-from Connectors.jinvexa.youtube_uploader import youtube_credentials_status
+from Connectors.jinvexa.youtube_uploader import fetch_channel_analytics, youtube_credentials_status
 
 router = APIRouter(prefix="/jinvexa/youtube", tags=["jinvexa-youtube-connectors"])
 
@@ -41,6 +41,56 @@ class ApproveReq(BaseModel):
 @router.get("/credentials-status")
 def credentials_status():
     return youtube_credentials_status()
+
+
+@router.get("/analytics")
+def youtube_analytics():
+    youtube_store.ensure_tables()
+    from datetime import datetime, timezone
+    from Connectors.jinvexa.db_config import postgres_db
+
+    video_ids = []
+    next_ep = None
+    now_utc = datetime.now(timezone.utc)
+    with postgres_db.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT youtube_video_id FROM youtube_episodes WHERE youtube_video_id <> ''")
+            video_ids = [r["youtube_video_id"] for r in cur.fetchall()]
+            cur.execute(
+                """
+                SELECT e.id, e.series_id, s.title AS series_title, e.episode_number, e.is_intro,
+                       e.title, e.scheduled_at, e.status, s.daily_publish_time, s.theme_name
+                FROM youtube_episodes e
+                JOIN youtube_series s ON s.id = e.series_id
+                WHERE s.status = 'active' AND e.status IN ('scheduled', 'ready', 'failed') AND e.scheduled_at IS NOT NULL
+                ORDER BY e.scheduled_at ASC
+                LIMIT 10
+                """
+            )
+            candidates = cur.fetchall()
+
+    for row in candidates:
+        try:
+            dt = datetime.fromisoformat(row["scheduled_at"])
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            next_ep = {
+                **dict(row),
+                "is_overdue": now_utc >= dt.astimezone(timezone.utc),
+            }
+            break
+        except Exception:
+            continue
+
+    data = fetch_channel_analytics(video_ids=video_ids)
+    total_likes = sum(v.get("likes", 0) for v in (data.get("videos") or {}).values())
+    total_comments = sum(v.get("comments", 0) for v in (data.get("videos") or {}).values())
+    return {
+        **data,
+        "total_series_likes": total_likes,
+        "total_series_comments": total_comments,
+        "next_scheduled_episode": next_ep,
+    }
 
 
 @router.get("/series")
