@@ -1,8 +1,9 @@
 services:
   redis:
-    image: redis:7-alpine
+    build:
+      context: .
+      dockerfile: Redis/Dockerfile
     container_name: redis
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
     expose:
