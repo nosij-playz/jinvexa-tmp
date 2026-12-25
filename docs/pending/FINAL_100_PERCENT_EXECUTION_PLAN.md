@@ -3,7 +3,7 @@
 **Owner:** `@VibrantVinay`  
 **Active Developer Branch:** `jinvexa-vinayc` (in both `ECHELONTECH-ORGANISATION/PLATFORM-img` and `ECHELONTECH-ORGANISATION/Jinvexa`)  
 **Baseline (Merged):**
-- `PLATFORM-img#1` merged into `jinvexa` (ARQ + Redis, isolated `media-worker`, pooled `httpx`, DB `ThreadedConnectionPool` + ping, Redis login rate limit, `64 KB` streaming media, `250`-row CSV `execute_values`, `markdown_to_speech` + `word_cues`, `code`/`recap` templates, `poster.png`, CI with `ffmpeg`)
+- `PLATFORM-img#1` merged into `jinvexa` (ARQ + Redis running inside `app`, low-priority `connectors` video rendering with `MEDIA_CONCURRENCY=1`, pooled `httpx`, DB `ThreadedConnectionPool` + ping, Redis login rate limit, `64 KB` streaming media, `250`-row CSV `execute_values`, `markdown_to_speech` + `word_cues`, `code`/`recap` templates, `poster.png`, CI with `ffmpeg`)
 - `Jinvexa#1` merged into `main` (`AdminShell`, `React.lazy` + exact `manualChunks`, `generatingJobIds` race fix, Nginx security headers + CSP, `og:image`, CI bundle budget, live `/api/health` footer, form a11y labels)
 
 **Objective:** Close **100% of every remaining gap** across all 5 `docs/pending/` specifications with **zero blockers, zero regressions, and verifiable acceptance gates** in clean, focused follow-up PRs.
@@ -32,7 +32,7 @@
 ### Deliverables
 1. **Bundle brand fonts in `Connectors/Dockerfile`:**
    - Install/copy `Inter` (`Regular`, `Medium`, `SemiBold`, `Bold`) and `JetBrains Mono` into `/usr/share/fonts/`.
-   - Verify `_font()` resolves `Inter` & `JetBrains Mono` inside the running `media-worker` container.
+   - Verify `_font()` resolves `Inter` & `JetBrains Mono` inside the running `connectors` container.
 2. **Structured Storyboard (`PlannedScene` + validator) in `Connectors/jinvexa/video_generator.py`:**
    - Single source of truth driving **TTS narration, exact scene bounds, visual cards/data/code, highlight cues, and captions**.
    - Validate max card word counts so text never overflows or clips.
@@ -79,7 +79,7 @@
    - Shorten interactive failover timeout (e.g. `12–15s` for Ask AI / discovery chat) and add Redis/TTL cache for deterministic repeatable prompts keyed by `sha256(org_id + model + prompt)`.
 5. **Media Streaming & Temp Cleanup:**
    - Ensure `Files/files_service.py` returns native `206 Partial Content` on `Range` headers (or offload via Nginx `X-Accel-Redirect`).
-   - Add scheduled TTL cleanup for `/tmp/jinvexa_*` scratch files inside `media-worker` and `agents`.
+   - Add scheduled TTL cleanup for `/tmp/jinvexa_*` scratch files inside `connectors` and `agents`.
 6. **Nginx Upstream Keepalive (`Jinvexa/nginx.conf`):**
    - Add keepalive upstream tuning where compatible with Docker DNS resolution.
 

@@ -25,6 +25,7 @@ Public API is strictly preserved:
 from __future__ import annotations
 
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -1152,6 +1153,7 @@ def render_chapter_video(
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            preexec_fn=(lambda: os.nice(10)) if hasattr(os, "nice") else None,
         )
         assert proc.stdin is not None
         try:

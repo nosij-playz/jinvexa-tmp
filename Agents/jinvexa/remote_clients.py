@@ -265,7 +265,7 @@ class RemoteVideoConnector:
     """Requests narrated chapter videos from the media-capable Connectors service."""
 
     def __init__(self, product: str = "jinvexa", timeout: int = 900):
-        self.base_url = os.environ.get("MEDIA_SERVICE_URL", "http://media-worker:8005").rstrip("/")
+        self.base_url = os.environ.get("MEDIA_SERVICE_URL", "http://connectors:8002").rstrip("/")
         self.timeout = timeout
 
     async def render_chapter(

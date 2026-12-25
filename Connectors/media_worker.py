@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException
 from pydantic import BaseModel
 
 from Connectors.jinvexa.files_client import FilesContainerClient
@@ -20,7 +20,7 @@ from Connectors.jinvexa.video_generator import (
 )
 
 logger = logging.getLogger("Connectors.media_worker")
-app = FastAPI(title="Jinvexa Media Worker")
+router = APIRouter()
 files_client = FilesContainerClient(product="jinvexa")
 tts_engine = TextToSpeech()
 render_slots = asyncio.Semaphore(max(1, int(os.getenv("MEDIA_CONCURRENCY", "1"))))
@@ -35,12 +35,7 @@ class VideoRenderRequest(BaseModel):
     audio_file: Optional[str] = None
 
 
-@app.get("/health")
-async def health():
-    return {"status": "ok", "service": "media-worker", "concurrency": int(os.getenv("MEDIA_CONCURRENCY", "1"))}
-
-
-@app.post("/jinvexa/video/render")
+@router.post("/jinvexa/video/render")
 async def render_video_chapter(req: VideoRenderRequest):
     script = req.lesson_text.strip()
     if len(script) < 20:
@@ -99,3 +94,13 @@ async def render_video_chapter(req: VideoRenderRequest):
             raise
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Video chapter render failed: {exc}") from exc
+
+
+# Standalone FastAPI app kept for compatibility; Connectors/connectors.py mounts `router` directly.
+app = FastAPI(title="Jinvexa Media Worker")
+app.include_router(router)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "media-worker", "concurrency": int(os.getenv("MEDIA_CONCURRENCY", "1"))}

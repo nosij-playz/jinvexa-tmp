@@ -74,7 +74,7 @@ Do not remove or recreate the Docker WSL data directory to resolve a startup err
    docker compose ps
    ```
 
-   Course generation uses `redis` + `course-worker`; video rendering uses `media-worker`. Rebuild those services with `docker compose up -d --build redis course-worker media-worker app agents` when changing that pipeline. Use `docker compose up -d --build` for an integrated stack build.
+   Course generation runs inside `app` (API + ARQ worker via `App/entrypoint.sh`) backed by `jinvexa-redis`; video rendering runs inside `connectors` (low-priority `nice -n 10` FFmpeg + `MEDIA_CONCURRENCY=1`). Rebuild those services with `docker compose up -d --build redis app agents connectors` when changing that pipeline. Use `docker compose up -d --build` for an integrated stack build.
 
    For backend or infrastructure changes, use `docker compose up -d --build <service>` with the actual service name from `docker-compose.yml`. Omit `--no-deps` when changed services need their dependencies started or updated.
 
