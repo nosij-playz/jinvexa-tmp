@@ -28,6 +28,7 @@ class SeriesCreateReq(BaseModel):
     category: str = "General"
     playlist_id: str = ""
     daily_publish_time: str = "18:30"
+    start_date: str = ""
     voice_pref: str = "auto"
     privacy_status: str = "private"
     requested_lessons: Optional[int] = None
@@ -138,6 +139,7 @@ def create_series(req: SeriesCreateReq):
         category=req.category,
         playlist_id=req.playlist_id,
         daily_publish_time=req.daily_publish_time,
+        start_date=req.start_date,
         voice_pref=req.voice_pref,
         privacy_status=req.privacy_status,
         requested_lessons=req.requested_lessons,

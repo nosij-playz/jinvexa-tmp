@@ -364,6 +364,7 @@ class YouTubeSeriesStore:
             category TEXT NOT NULL DEFAULT 'General',
             playlist_id TEXT NOT NULL DEFAULT '',
             daily_publish_time TEXT NOT NULL DEFAULT '18:30',
+            start_date TEXT NOT NULL DEFAULT '',
             timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
             voice_pref TEXT NOT NULL DEFAULT 'auto',
             theme_name TEXT NOT NULL DEFAULT 'cobalt',
@@ -410,6 +411,7 @@ class YouTubeSeriesStore:
         );
         CREATE INDEX IF NOT EXISTS idx_yt_episodes_series ON youtube_episodes(series_id, episode_number);
         CREATE INDEX IF NOT EXISTS idx_yt_series_status ON youtube_series(status, created_at DESC);
+        ALTER TABLE youtube_series ADD COLUMN IF NOT EXISTS start_date TEXT NOT NULL DEFAULT '';
         """
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -426,6 +428,7 @@ class YouTubeSeriesStore:
         category: str = "General",
         playlist_id: str = "",
         daily_publish_time: str = "18:30",
+        start_date: str = "",
         voice_pref: str = "auto",
         privacy_status: str = "private",
         requested_lessons: Optional[int] = None,
@@ -469,12 +472,12 @@ class YouTubeSeriesStore:
                 cur.execute(
                     """
                     INSERT INTO youtube_series (
-                        id, title, category, playlist_id, daily_publish_time, timezone,
+                        id, title, category, playlist_id, daily_publish_time, start_date, timezone,
                         voice_pref, theme_name, privacy_status, document_filename, document_content,
                         planned_lesson_count, planner_source, status, auto_rejected, doc_expired,
                         quality_report, rejection_reason, created_by, created_at, updated_at
                     ) VALUES (
-                        %s,%s,%s,%s,%s,'Asia/Kolkata',
+                        %s,%s,%s,%s,%s,%s,'Asia/Kolkata',
                         %s,%s,%s,%s,%s,
                         %s,%s,%s,%s,FALSE,
                         %s::jsonb,%s,%s,%s,%s
@@ -482,7 +485,7 @@ class YouTubeSeriesStore:
                     """,
                     (
                         series_id, title.strip(), category.strip() or "General", auto_playlist_id,
-                        daily_publish_time.strip() or "18:30", voice_key, theme, vis, filename or "",
+                        daily_publish_time.strip() or "18:30", (start_date or "").strip(), voice_key, theme, vis, filename or "",
                         content or "", len(lessons), planner_src, status, auto_rejected,
                         json.dumps(report), reason, created_by, now, now,
                     ),
@@ -705,12 +708,24 @@ class YouTubeSeriesStore:
                     "UPDATE youtube_series SET status='active', approved_by=%s, approved_at=%s, updated_at=%s WHERE id=%s",
                     (approved_by, now, now, series_id),
                 )
-                # Schedule Lessons 1..N starting tomorrow at daily_publish_time (IST)
+                # Schedule Lessons 1..N starting on configured start_date (IST) at daily_publish_time
+                start_date_str = (s.get("start_date") or "").strip()
+                base_date = None
+                if start_date_str:
+                    try:
+                        base_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+                    except ValueError:
+                        base_date = None
+                hh, mm = _parse_daily_time(daily_time)
                 for ep in s.get("episodes", []):
                     if ep["is_intro"]:
                         cur.execute("UPDATE youtube_episodes SET scheduled_at=%s, updated_at=%s WHERE id=%s", (now, now, ep["id"]))
                     else:
-                        slot = _next_ist_slot(now_utc, daily_time, int(ep["episode_number"]))
+                        if base_date is not None:
+                            target_d = base_date + timedelta(days=int(ep["episode_number"]) - 1)
+                            slot = datetime(target_d.year, target_d.month, target_d.day, hh, mm, 0, tzinfo=IST).isoformat()
+                        else:
+                            slot = _next_ist_slot(now_utc, daily_time, int(ep["episode_number"]))
                         cur.execute(
                             "UPDATE youtube_episodes SET scheduled_at=%s, status=CASE WHEN status='planned' THEN 'scheduled' ELSE status END, updated_at=%s WHERE id=%s",
                             (slot, now, ep["id"]),
