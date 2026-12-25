@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 DATA_ROOT = Path(os.environ.get("DATA_ROOT", "/data")).resolve()
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD_BYTES = max(1, int(os.environ.get("MAX_UPLOAD_MB", "100"))) * 1024 * 1024
 
 app = FastAPI(title="Platform FILES Service", version="1.0.0")
 
@@ -56,10 +57,25 @@ async def upload_binary(product: str, category: str, file: UploadFile = File(...
     target_dir.mkdir(parents=True, exist_ok=True)
     name = Path(custom_name or file.filename or "file.bin").name
     dest = _safe_path(product, category, name)
-    data = await file.read()
-    dest.write_bytes(data)
+    total = 0
+    chunk_size = 1024 * 1024
+    with dest.open("wb") as handle:
+        while True:
+            chunk = await file.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                handle.close()
+                if dest.exists():
+                    dest.unlink()
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Upload exceeds maximum allowed size ({MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
+                )
+            handle.write(chunk)
     rel = f"{product}/{category}/{name}"
-    return {"path": rel, "filename": name, "size": len(data)}
+    return {"path": rel, "filename": name, "size": total}
 
 
 @app.post("/files/{product}/{category:path}/text")

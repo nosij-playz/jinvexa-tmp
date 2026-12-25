@@ -1,4 +1,21 @@
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: jinvexa-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
   vault:
     build:
       context: .
@@ -104,6 +121,38 @@ services:
       - jinvexa-net
     restart: unless-stopped
 
+  media-worker:
+    build:
+      context: .
+      dockerfile: Connectors/Dockerfile
+    container_name: media-worker
+    command: ["uvicorn", "Connectors.media_worker:app", "--host", "0.0.0.0", "--port", "8005"]
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_ROLE_ID_FILE: /vault/auth/role_id
+      VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+      MEDIA_CONCURRENCY: "1"
+    volumes:
+      - vault_auth_connectors:/vault/auth:ro
+    expose:
+      - "8005"
+    mem_limit: 3g
+    cpus: 2.0
+    depends_on:
+      vault:
+        condition: service_healthy
+      files:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
   agents:
     build:
       context: .
@@ -113,6 +162,7 @@ services:
       VAULT_ADDR: http://vault:8200
       VAULT_ROLE_ID_FILE: /vault/auth/role_id
       VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+      MEDIA_SERVICE_URL: http://media-worker:8005
     volumes:
       - vault_auth_agents:/vault/auth:ro
     expose:
@@ -127,6 +177,8 @@ services:
       files:
         condition: service_healthy
       connectors:
+        condition: service_healthy
+      media-worker:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
@@ -154,6 +206,8 @@ services:
     expose:
       - "8000"
     depends_on:
+      redis:
+        condition: service_healthy
       vault:
         condition: service_healthy
       db:
@@ -170,6 +224,35 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    networks:
+      - jinvexa-net
+    restart: unless-stopped
+
+  course-worker:
+    build:
+      context: .
+      dockerfile: App/Dockerfile
+    container_name: course-worker
+    command: ["arq", "App.jinvexa.course_worker.WorkerSettings"]
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_ROLE_ID_FILE: /vault/auth/role_id
+      VAULT_SECRET_ID_FILE: /vault/auth/secret_id
+      REDIS_URL: redis://redis:6379/0
+      AGENTS_SERVICE_URL: http://agents:8001
+      CONNECTORS_SERVICE_URL: http://connectors:8002
+      GRAPHS_SERVICE_URL: http://graphs:8080
+    volumes:
+      - vault_auth_app:/vault/auth:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      agents:
+        condition: service_healthy
+      connectors:
+        condition: service_healthy
+      graphs:
+        condition: service_healthy
     networks:
       - jinvexa-net
     restart: unless-stopped
@@ -252,6 +335,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  redis_data:
   vault_data:
   vault_keys:
   vault_auth_postgres:

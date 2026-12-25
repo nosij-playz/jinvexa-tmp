@@ -11,6 +11,26 @@ import requests
 
 from App.vault_client import vault_client
 
+_shared_async_client: Optional[httpx.AsyncClient] = None
+
+
+def get_shared_async_client() -> httpx.AsyncClient:
+    """Return the App process-wide keep-alive client for async upstream calls."""
+    global _shared_async_client
+    if _shared_async_client is None or _shared_async_client.is_closed:
+        _shared_async_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=10.0),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30.0),
+        )
+    return _shared_async_client
+
+
+async def close_shared_async_client() -> None:
+    global _shared_async_client
+    if _shared_async_client is not None and not _shared_async_client.is_closed:
+        await _shared_async_client.aclose()
+    _shared_async_client = None
+
 
 def _service_base(key: str, default: str, product: str = "jinvexa") -> str:
     services = vault_client.get_secret("jinvexa/services")
@@ -200,14 +220,23 @@ class FilesProxyClient:
         self.root_url = _service_root("FILES_SERVICE_URL", "http://files:8003")
         self.timeout = timeout
 
-    def fetch_file(self, category: str, filename: str) -> requests.Response:
+    def fetch_file(
+        self,
+        category: str,
+        filename: str,
+        range_header: Optional[str] = None,
+        stream: bool = False,
+    ) -> requests.Response:
         clean_name = filename.lstrip("/")
         prefix = f"{self.product}/{category}/"
         if clean_name.startswith(prefix):
             clean_name = clean_name[len(prefix):]
+        headers = {"Range": range_header} if range_header else None
         return requests.get(
             f"{self.root_url}/files/{self.product}/{category}/{clean_name}",
             timeout=self.timeout,
+            headers=headers,
+            stream=stream,
         )
 
 class AgentsClient:
@@ -216,16 +245,14 @@ class AgentsClient:
         self.timeout = timeout
 
     async def _post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            r = await client.post(f"{self.base_url}{path}", json=payload)
-            r.raise_for_status()
-            return r.json()
+        r = await get_shared_async_client().post(f"{self.base_url}{path}", json=payload, timeout=self.timeout)
+        r.raise_for_status()
+        return r.json()
 
     async def _get(self, path: str) -> Dict[str, Any]:
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            r = await client.get(f"{self.base_url}{path}")
-            r.raise_for_status()
-            return r.json()
+        r = await get_shared_async_client().get(f"{self.base_url}{path}", timeout=self.timeout)
+        r.raise_for_status()
+        return r.json()
 
     async def get_model_info(self) -> Dict[str, Any]:
         return await self._get("/models")

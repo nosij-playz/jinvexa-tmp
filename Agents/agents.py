@@ -17,9 +17,15 @@ from Agents.vault_client import vault_client
 vault_client.wait_until_ready(max_wait_seconds=30)
 
 from Agents.jinvexa.router import router as jinvexa_router
+from Agents.jinvexa.remote_clients import close_shared_async_client
 
 app = FastAPI(title="Platform AI Agents Service", version="1.0.0")
 app.include_router(jinvexa_router)
+
+
+@app.on_event("shutdown")
+async def close_http_pool():
+    await close_shared_async_client()
 
 
 @app.get("/health")

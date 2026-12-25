@@ -14,6 +14,8 @@ if str(ROOT_DIR) not in sys.path:
 
 from App.vault_client import vault_client
 from App.jinvexa.security import get_cors_origins
+from App.jinvexa.clients import close_shared_async_client
+from App.jinvexa.course_jobs import close_course_redis_pool
 from App.jinvexa.router import router as jinvexa_router
 from App.jinvexa.org_router import router as jinvexa_org_router
 
@@ -35,6 +37,12 @@ app.add_middleware(
 
 app.include_router(jinvexa_router)
 app.include_router(jinvexa_org_router)
+
+
+@app.on_event("shutdown")
+async def close_http_pool():
+    await close_shared_async_client()
+    await close_course_redis_pool()
 
 
 def _probe(url: str) -> dict:

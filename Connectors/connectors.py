@@ -15,10 +15,16 @@ vault_client.wait_until_ready(max_wait_seconds=30)
 
 from Connectors.jinvexa.router import router as jinvexa_router
 from Connectors.jinvexa.org_router import router as jinvexa_org_router
+from Connectors.jinvexa.db_config import postgres_db
 
 app = FastAPI(title="Platform Connectors & Backend Service", version="1.0.0")
 app.include_router(jinvexa_router)
 app.include_router(jinvexa_org_router)
+
+
+@app.on_event("shutdown")
+def close_database_pool():
+    postgres_db.close()
 
 
 @app.get("/health")

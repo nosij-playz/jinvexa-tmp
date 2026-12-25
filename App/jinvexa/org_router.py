@@ -965,7 +965,10 @@ async def org_copilot_chat(req: CopilotReq, user: Dict[str, Any] = Depends(get_a
 
     ov, members, groups, docs, courses, assigns, signals, invites, tokens, audits, excerpts = await run_in_threadpool(_gather_context)
 
-    members_line = ", ".join(f"{m.get('id')}:{m.get('username')}({m.get('role')}/{m.get('category')})" for m in members[:20]) or "None"
+    members_line = ", ".join(
+        f"{m.get('id')}:{m.get('full_name') or m.get('username')} (@{m.get('username')}; {m.get('role')}/{m.get('category')})"
+        for m in members[:20]
+    ) or "None"
     groups_line = ", ".join(f"{g.get('id')}:{g.get('name')}({g.get('member_count')})" for g in groups[:15]) or "None"
     docs_line = ", ".join(f"{d.get('id')}:{d.get('title')}({d.get('course_type')})" for d in docs[:15]) or "None"
     courses_line = ", ".join(f"{c.get('id')}:{c.get('title')}({c.get('course_type')}/{c.get('status')})" for c in courses[:15]) or "None"
