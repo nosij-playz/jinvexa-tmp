@@ -5,3 +5,6 @@ memory_storage/
 learn_files/
 jinvexa.log
 /Jinvexa/
+secrets/
+client_secret.json
+token.json

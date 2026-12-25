@@ -10,6 +10,7 @@ declarations accurately inside YouTube Studio.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -17,28 +18,42 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from Connectors.vault_client import vault_client
+
 logger = logging.getLogger("Connectors.jinvexa.youtube_uploader")
 
 SCOPES = ["https://www.googleapis.com/auth/youtube"]
+VAULT_SECRET_PATH = "jinvexa/youtube"
 DEFAULT_CLIENT_SECRET = Path(os.getenv("YOUTUBE_CLIENT_SECRET_PATH", "/app/secrets/youtube/client_secret.json"))
 DEFAULT_TOKEN_PATH = Path(os.getenv("YOUTUBE_TOKEN_PATH", "/app/secrets/youtube/token.json"))
 
 
+def _read_vault_youtube_secret() -> Dict[str, Any]:
+    try:
+        return vault_client.get_secret(VAULT_SECRET_PATH, cache_ttl=10) or {}
+    except Exception:
+        return {}
+
+
 def youtube_credentials_status() -> Dict[str, Any]:
-    client_ok = DEFAULT_CLIENT_SECRET.exists()
-    token_ok = DEFAULT_TOKEN_PATH.exists()
+    sec = _read_vault_youtube_secret()
+    vault_client_ok = bool(sec.get("client_secret_json"))
+    vault_token_ok = bool(sec.get("token_json"))
+    file_client_ok = DEFAULT_CLIENT_SECRET.exists()
+    file_token_ok = DEFAULT_TOKEN_PATH.exists()
     try:
         import googleapiclient.discovery  # noqa: F401
         libs_ok = True
     except ImportError:
         libs_ok = False
     return {
-        "configured": bool(libs_ok and token_ok),
+        "configured": bool(libs_ok and (vault_token_ok or file_token_ok)),
         "libs_installed": libs_ok,
-        "client_secret_present": client_ok,
-        "token_present": token_ok,
-        "client_secret_path": str(DEFAULT_CLIENT_SECRET),
-        "token_path": str(DEFAULT_TOKEN_PATH),
+        "source": "vault" if vault_token_ok else ("file" if file_token_ok else "none"),
+        "vault_client_secret_present": vault_client_ok,
+        "vault_token_present": vault_token_ok,
+        "client_secret_present": vault_client_ok or file_client_ok,
+        "token_present": vault_token_ok or file_token_ok,
     }
 
 
@@ -47,16 +62,32 @@ def _build_service():
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
 
-    if not DEFAULT_TOKEN_PATH.exists():
+    sec = _read_vault_youtube_secret()
+    token_raw = sec.get("token_json")
+    source = "vault"
+
+    if token_raw:
+        token_info = json.loads(token_raw) if isinstance(token_raw, str) else dict(token_raw)
+        creds = Credentials.from_authorized_user_info(token_info, SCOPES)
+    elif DEFAULT_TOKEN_PATH.exists():
+        source = "file"
+        creds = Credentials.from_authorized_user_file(str(DEFAULT_TOKEN_PATH), SCOPES)
+    else:
         raise FileNotFoundError(
-            f"YouTube OAuth token not found at {DEFAULT_TOKEN_PATH}. "
-            "Complete the one-time OAuth sign-in to generate token.json."
+            "YouTube OAuth token not found in Vault (jinvexa/youtube) or at YOUTUBE_TOKEN_PATH."
         )
-    creds = Credentials.from_authorized_user_file(str(DEFAULT_TOKEN_PATH), SCOPES)
+
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
-        DEFAULT_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        DEFAULT_TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
+        refreshed_json = creds.to_json()
+        if source == "vault":
+            updated = dict(sec)
+            updated["token_json"] = refreshed_json
+            vault_client.put_secret(VAULT_SECRET_PATH, updated)
+        else:
+            DEFAULT_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+            DEFAULT_TOKEN_PATH.write_text(refreshed_json, encoding="utf-8")
+
     if not creds or not creds.valid:
         raise RuntimeError("YouTube OAuth credentials are invalid or expired without refresh token.")
     return build("youtube", "v3", credentials=creds)

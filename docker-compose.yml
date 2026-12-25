@@ -103,6 +103,7 @@ services:
       JINVEXA_MARKETING_URL: "https://your-jinvexa-domain.com"
     volumes:
       - vault_auth_connectors:/vault/auth:ro
+      - ./secrets/youtube:/app/secrets/youtube
     expose:
       - "8002"
     extra_hosts:

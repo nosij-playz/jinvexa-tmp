@@ -87,6 +87,9 @@ path "secret/data/jinvexa/llm" {
 path "secret/data/jinvexa/services" {
   capabilities = ["read"]
 }
+path "secret/data/jinvexa/youtube" {
+  capabilities = ["read", "create", "update"]
+}
 EOF
 
 vault policy write jinvexa-agents - <<'EOF'
