@@ -233,7 +233,7 @@ def plan_series_episodes(title: str, content: str, requested_count: Optional[int
                     "temperature": 0.3,
                     "max_tokens": 4000,
                 },
-                timeout=90,
+                timeout=25,
             )
             if resp.status_code >= 400:
                 continue
