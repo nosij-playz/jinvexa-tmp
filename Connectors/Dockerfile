@@ -24,6 +24,9 @@ RUN apt-get update \
 
 RUN pip install --no-cache-dir --default-timeout=60 --retries=5 psycopg2-binary
 
+RUN pip install --no-cache-dir --default-timeout=120 --retries=5 \
+    google-api-python-client google-auth-oauthlib google-auth-httplib2 google-auth
+
 COPY Connectors /app/Connectors
 
 ENV PYTHONPATH=/app

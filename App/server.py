@@ -18,6 +18,7 @@ from App.jinvexa.clients import close_shared_async_client
 from App.jinvexa.course_jobs import close_course_redis_pool
 from App.jinvexa.router import router as jinvexa_router
 from App.jinvexa.org_router import router as jinvexa_org_router
+from App.jinvexa.youtube_admin_router import router as jinvexa_youtube_router
 
 vault_client.wait_until_ready(max_wait_seconds=30)
 
@@ -37,6 +38,7 @@ app.add_middleware(
 
 app.include_router(jinvexa_router)
 app.include_router(jinvexa_org_router)
+app.include_router(jinvexa_youtube_router)
 
 
 @app.on_event("shutdown")
