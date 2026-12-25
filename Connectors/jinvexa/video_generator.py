@@ -43,6 +43,7 @@ OUTPUT_WIDTH = 1920
 OUTPUT_HEIGHT = 1080
 FPS = 30
 RENDER_FPS = 30  # Native 1:1 30 fps rendering (zero frame-duplication judder)
+DEFAULT_MARKETING_URL = os.getenv("JINVEXA_MARKETING_URL", "https://your-jinvexa-domain.com")
 MIN_AUDIO_DURATION_SECONDS = 150.0
 MIN_VIDEO_DURATION_SECONDS = 180.0
 TARGET_CHAPTER_DURATION_SECONDS = max(MIN_AUDIO_DURATION_SECONDS, MIN_VIDEO_DURATION_SECONDS)
@@ -1188,6 +1189,125 @@ def _caption_chunks_from_word_cues(word_cues: Sequence[object], max_duration: fl
     return result
 
 
+def _draw_marketing_outro(
+    canvas: Image.Image,
+    local_t: float,
+    outro_dur: float,
+    theme: VideoTheme,
+    marketing_url: str,
+) -> None:
+    """Render a crisp 5-second white/light-theme YouTube CTA card (Like, Share, Subscribe + Jinvexa URL)."""
+    draw = ImageDraw.Draw(canvas)
+    # Eyebrow
+    enter = _ease_out_cubic(min(1.0, local_t / 0.45))
+    y_shift = int((1.0 - enter) * 18)
+    draw.text(
+        (WIDTH // 2, 148 + y_shift),
+        "CONTINUE LEARNING WITH JINVEXA",
+        font=_font(16, True),
+        fill=_rgba(theme.accent, enter),
+        anchor="mm",
+    )
+    # Main Headline
+    draw.text(
+        (WIDTH // 2, 212 + y_shift),
+        "Like, Share & Subscribe",
+        font=_font(52, True),
+        fill=_rgba(INK_TITLE, enter),
+        anchor="mm",
+    )
+    draw.text(
+        (WIDTH // 2, 268 + y_shift),
+        "Don’t miss the next daily lesson in this series.",
+        font=_font(22, False),
+        fill=_rgba(INK_MUTED, enter),
+        anchor="mm",
+    )
+
+    # 3 staggered action pills: Like, Share, Subscribe
+    pills = [
+        ("LIKE", "Save helpful lessons"),
+        ("SHARE", "Help peers learn too"),
+        ("SUBSCRIBE", "Get daily episodes"),
+    ]
+    pill_w, pill_h, gap = 250, 92, 28
+    total_w = len(pills) * pill_w + (len(pills) - 1) * gap
+    start_x = (WIDTH - total_w) // 2
+    for idx, (label, sub) in enumerate(pills):
+        p_t = _ease_out_back(min(1.0, max(0.0, (local_t - 0.18 - idx * 0.14) / 0.50)), overshoot=1.2)
+        p_alpha = _clamp((local_t - 0.18 - idx * 0.14) / 0.35)
+        if p_alpha <= 0.01:
+            continue
+        x0 = start_x + idx * (pill_w + gap)
+        y0 = 326 + int((1.0 - p_t) * 20)
+        is_sub = idx == 2
+        _draw_shadowed_card(
+            canvas,
+            (x0, y0, x0 + pill_w, y0 + pill_h),
+            radius=18,
+            fill=_rgba(theme.accent if is_sub else WHITE, p_alpha),
+            outline=_rgba(theme.accent if is_sub else theme.accent_ring, p_alpha),
+            outline_width=2,
+            shadow_alpha=0.10 * p_alpha,
+            shadow_offset_y=8,
+            shadow_blur=14,
+        )
+        d = ImageDraw.Draw(canvas)
+        d.text(
+            (x0 + pill_w // 2, y0 + 34),
+            label,
+            font=_font(21, True),
+            fill=_rgba(WHITE if is_sub else theme.accent, p_alpha),
+            anchor="mm",
+        )
+        d.text(
+            (x0 + pill_w // 2, y0 + 64),
+            sub,
+            font=_font(14, False),
+            fill=_rgba(WHITE if is_sub else INK_MUTED, 0.92 * p_alpha if is_sub else p_alpha),
+            anchor="mm",
+        )
+
+    # Highlighted Visit Jinvexa URL card
+    cta_a = _clamp((local_t - 0.45) / 0.45)
+    if cta_a > 0.01:
+        cy0 = 472 + int((1.0 - _ease_out_cubic(cta_a)) * 18)
+        card_box = (170, cy0, WIDTH - 170, cy0 + 136)
+        _draw_shadowed_card(
+            canvas,
+            card_box,
+            radius=22,
+            fill=_rgba(WHITE, cta_a),
+            outline=_rgba(theme.accent, 0.35 * cta_a),
+            outline_width=2,
+            shadow_alpha=0.10 * cta_a,
+            shadow_offset_y=10,
+            shadow_blur=18,
+        )
+        d = ImageDraw.Draw(canvas)
+        d.text(
+            (WIDTH // 2, cy0 + 42),
+            "Visit Jinvexa for personalised and professional courses & studies",
+            font=_font(21, True),
+            fill=_rgba(INK_TITLE, cta_a),
+            anchor="mm",
+        )
+        url_display = (marketing_url or DEFAULT_MARKETING_URL).strip()
+        u_box = (WIDTH // 2 - 280, cy0 + 68, WIDTH // 2 + 280, cy0 + 114)
+        d.rounded_rectangle(u_box, radius=14, fill=_rgba(theme.accent_soft, cta_a), outline=_rgba(theme.accent_ring, cta_a), width=2)
+        d.text(
+            (WIDTH // 2, cy0 + 91),
+            url_display[:56],
+            font=_font(20, True),
+            fill=_rgba(theme.accent, cta_a),
+            anchor="mm",
+        )
+
+    # Bottom progress rail full at 100%
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle((0, HEIGHT - 8, WIDTH, HEIGHT), fill=(*theme.accent, 255))
+
+
 def render_chapter_video(
     lesson_text: str,
     course_title: str,
@@ -1199,6 +1319,9 @@ def render_chapter_video(
     enforce_min_duration: bool = True,
     theme: str | None = None,
     resolution: str = "1080p",
+    append_marketing_outro: bool = False,
+    outro_seconds: float = 5.0,
+    marketing_url: str | None = None,
 ) -> tuple[bytes, bytes, float]:
     """Render a white/light-theme animated 1080p (or 720p) H.264 MP4 with AAC narration and captions."""
     if not audio_bytes:
@@ -1206,17 +1329,42 @@ def render_chapter_video(
 
     video_theme = select_theme(course_title, chapter_title, theme_name=theme)
     scenes = plan_scenes(lesson_text, chapter_title)
+    outro_dur = max(0.0, float(outro_seconds)) if append_marketing_outro else 0.0
+    resolved_url = (marketing_url or DEFAULT_MARKETING_URL).strip()
     with tempfile.TemporaryDirectory(prefix="jinvexa-video-") as temp:
         root = Path(temp)
-        audio_path = root / "narration.mp3"
-        audio_path.write_bytes(audio_bytes)
-        audio_duration = probe_audio_duration(audio_path)
-        # Drive video strictly from exact audio duration so A/V never drifts.
-        if enforce_min_duration and audio_duration + 0.25 < MIN_VIDEO_DURATION_SECONDS:
-            video_duration = MIN_VIDEO_DURATION_SECONDS
+        raw_audio_path = root / "narration_raw.mp3"
+        raw_audio_path.write_bytes(audio_bytes)
+        base_audio_duration = probe_audio_duration(raw_audio_path)
+
+        # If appending a marketing outro, cleanly pad narration audio with exact outro silence
+        # so the audio stream and video stream stay 100% frame-locked to the final millisecond.
+        if outro_dur > 0.0:
+            audio_path = root / "narration.mp3"
+            subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", str(raw_audio_path),
+                    "-af", f"apad=pad_dur={outro_dur:.3f}",
+                    "-t", f"{base_audio_duration + outro_dur:.3f}",
+                    "-ar", "24000", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "96k",
+                    str(audio_path),
+                ],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+            audio_duration = probe_audio_duration(audio_path)
+            content_duration = base_audio_duration
         else:
-            video_duration = audio_duration
-        caption_duration = min(narration_duration_seconds or audio_duration, audio_duration)
+            audio_path = raw_audio_path
+            audio_duration = base_audio_duration
+            content_duration = (
+                max(MIN_VIDEO_DURATION_SECONDS, audio_duration)
+                if enforce_min_duration and audio_duration + 0.25 < MIN_VIDEO_DURATION_SECONDS
+                else audio_duration
+            )
+
+        video_duration = content_duration + outro_dur
+        caption_duration = min(narration_duration_seconds or base_audio_duration, content_duration)
 
         plain_script = _plain_text(lesson_text)[:5000]
         cues = (
@@ -1235,21 +1383,21 @@ def render_chapter_video(
         boundaries: list[float] = []
         if scene_durations and len(scene_durations) == len(scenes):
             total_sd = max(0.01, sum(max(0.1, float(d)) for d in scene_durations))
-            scale = video_duration / total_sd
+            scale = content_duration / total_sd
             for scene, raw_d in zip(scenes, scene_durations):
                 dur = max(0.1, float(raw_d)) * scale
                 timeline.append((cursor, cursor + dur, scene, _extract_points(scene, 3)))
                 cursor += dur
-                if cursor < video_duration - 0.1:
-                    boundaries.append(cursor / video_duration)
+                if cursor < content_duration - 0.1:
+                    boundaries.append(cursor / max(0.01, video_duration))
         else:
             total_words = max(1, sum(len(scene.narration.split()) for scene in scenes))
             for scene in scenes:
-                dur = video_duration * max(1, len(scene.narration.split())) / total_words
+                dur = content_duration * max(1, len(scene.narration.split())) / total_words
                 timeline.append((cursor, cursor + dur, scene, _extract_points(scene, 3)))
                 cursor += dur
-                if cursor < video_duration - 0.1:
-                    boundaries.append(cursor / video_duration)
+                if cursor < content_duration - 0.1:
+                    boundaries.append(cursor / max(0.01, video_duration))
 
         base_canvas = _build_base_canvas(video_theme)
         silent_video = root / "silent.mp4"
@@ -1308,6 +1456,20 @@ def render_chapter_video(
             crossfade_s = 0.35
             for frame_idx in range(total_frames):
                 t = frame_idx / float(RENDER_FPS)
+                if outro_dur > 0.0 and t >= content_duration:
+                    outro_local_t = t - content_duration
+                    outro_frame = base_canvas.copy()
+                    _draw_marketing_outro(outro_frame, outro_local_t, outro_dur, video_theme, resolved_url)
+                    if outro_local_t < crossfade_s and timeline:
+                        prev_start, prev_end, prev_sc, prev_pts = timeline[-1]
+                        prev_local = max(0.0, prev_end - prev_start)
+                        prev_cap = prev_pts[0] if prev_pts else prev_sc.title
+                        prev_frame = _render_scene_frame(len(timeline) - 1, content_duration, prev_local, 1.0, prev_cap, False)
+                        alpha = _ease_out_cubic(outro_local_t / crossfade_s)
+                        outro_frame = Image.blend(prev_frame, outro_frame, alpha)
+                    proc.stdin.write(outro_frame.convert("RGB").tobytes())
+                    continue
+
                 while scene_cursor < len(timeline) - 1 and t >= timeline[scene_cursor][1]:
                     scene_cursor += 1
                 start_t, end_t, scene, points = timeline[scene_cursor]

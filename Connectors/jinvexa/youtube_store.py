@@ -344,6 +344,9 @@ def render_episode_assets(
             enforce_min_duration=False,
             theme=theme_name,
             resolution="1080p",
+            append_marketing_outro=True,
+            outro_seconds=5.0,
+            marketing_url=os.getenv("JINVEXA_MARKETING_URL", "https://your-jinvexa-domain.com"),
         )
 
 

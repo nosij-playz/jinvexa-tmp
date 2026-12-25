@@ -100,6 +100,7 @@ services:
       VAULT_ROLE_ID_FILE: /vault/auth/role_id
       VAULT_SECRET_ID_FILE: /vault/auth/secret_id
       MEDIA_CONCURRENCY: "1"
+      JINVEXA_MARKETING_URL: "https://your-jinvexa-domain.com"
     volumes:
       - vault_auth_connectors:/vault/auth:ro
     expose:
