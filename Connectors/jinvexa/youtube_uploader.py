@@ -336,6 +336,53 @@ def create_youtube_playlist(title: str, description: str = "", privacy_status: s
         return {"created": False, "error": str(exc)}
 
 
+def update_youtube_video_privacy(video_id: str, privacy_status: str) -> Dict[str, Any]:
+    """Update visibility (public | unlisted | private) of an already-uploaded YouTube video."""
+    vid = (video_id or "").strip()
+    vis = (privacy_status or "public").strip().lower()
+    if vis not in {"public", "unlisted", "private"}:
+        vis = "public"
+    if not vid:
+        return {"updated": False, "video_id": vid, "error": "Empty video_id"}
+    status = youtube_credentials_status()
+    if not status["configured"]:
+        return {"updated": False, "configured": False, "video_id": vid, "error": "YouTube OAuth not configured."}
+    try:
+        yt = _build_service()
+        yt.videos().update(
+            part="status",
+            body={"id": vid, "status": {"privacyStatus": vis}},
+        ).execute()
+        return {"updated": True, "video_id": vid, "privacy_status": vis}
+    except Exception as exc:
+        logger.warning("Failed to update privacy for %s: %s", vid, exc)
+        return {"updated": False, "video_id": vid, "error": str(exc)}
+
+
+def update_youtube_playlist_privacy(playlist_id: str, title: str, privacy_status: str) -> Dict[str, Any]:
+    """Update visibility (public | unlisted | private) of a YouTube playlist."""
+    pid = (playlist_id or "").strip()
+    vis = (privacy_status or "public").strip().lower()
+    if vis not in {"public", "unlisted", "private"}:
+        vis = "public"
+    if not pid:
+        return {"updated": False, "error": "Empty playlist_id"}
+    try:
+        yt = _build_service()
+        yt.playlists().update(
+            part="snippet,status",
+            body={
+                "id": pid,
+                "snippet": {"title": (title or "Jinvexa Series").strip()[:140]},
+                "status": {"privacyStatus": vis},
+            },
+        ).execute()
+        return {"updated": True, "id": pid, "privacy_status": vis}
+    except Exception as exc:
+        logger.warning("Failed to update playlist privacy for %s: %s", pid, exc)
+        return {"updated": False, "error": str(exc)}
+
+
 def delete_youtube_playlist(playlist_id: str) -> Dict[str, Any]:
     """Delete a YouTube playlist by ID."""
     pid = (playlist_id or "").strip()

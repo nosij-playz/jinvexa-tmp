@@ -24,7 +24,14 @@ from Connectors.jinvexa.files_client import FilesContainerClient
 files_client = FilesContainerClient()
 from Connectors.jinvexa.llm_client import get_llm_settings
 from Connectors.jinvexa.video_generator import probe_audio_duration, render_chapter_video, select_theme
-from Connectors.jinvexa.youtube_uploader import create_youtube_playlist, delete_youtube_video, upload_bytes_to_youtube, youtube_credentials_status
+from Connectors.jinvexa.youtube_uploader import (
+    create_youtube_playlist,
+    delete_youtube_video,
+    update_youtube_playlist_privacy,
+    update_youtube_video_privacy,
+    upload_bytes_to_youtube,
+    youtube_credentials_status,
+)
 
 logger = logging.getLogger("Connectors.jinvexa.youtube_store")
 
@@ -254,25 +261,35 @@ def plan_series_episodes(title: str, content: str, requested_count: Optional[int
 async def _synth_with_cues(voice: str, text: str, out_raw: Path) -> List[SimpleNamespace]:
     import edge_tts
 
+    fallback_chain = (
+        [voice, "en-US-AndrewNeural", "en-US-GuyNeural", "en-US-BrianNeural"]
+        if "andrew" in voice.lower() or "guy" in voice.lower() or "brian" in voice.lower()
+        else [voice, "en-US-AvaNeural", "en-US-AriaNeural", "en-US-JennyNeural"]
+    )
+    # Deduplicate while preserving order
+    voices_to_try = list(dict.fromkeys(fallback_chain))
+
     last_err: Optional[Exception] = None
-    for attempt in range(1, 4):
-        try:
-            comm = edge_tts.Communicate(text, voice, boundary="WordBoundary")
-            cues: List[SimpleNamespace] = []
-            with out_raw.open("wb") as f:
-                async for chunk in comm.stream():
-                    if chunk["type"] == "audio":
-                        f.write(chunk["data"])
-                    elif chunk["type"] == "WordBoundary":
-                        s = chunk["offset"] / 10_000_000.0
-                        d = chunk["duration"] / 10_000_000.0
-                        cues.append(SimpleNamespace(text=chunk["text"], start_s=s, end_s=s + max(0.05, d)))
-            if out_raw.stat().st_size > 500:
-                return cues
-        except Exception as exc:
-            last_err = exc
-            await asyncio.sleep(1.5 * attempt)
-    raise RuntimeError(f"TTS failed for YouTube episode: {last_err}")
+    for candidate in voices_to_try:
+        for attempt in range(1, 3):
+            try:
+                comm = edge_tts.Communicate(text, candidate, boundary="WordBoundary")
+                cues: List[SimpleNamespace] = []
+                with out_raw.open("wb") as f:
+                    async for chunk in comm.stream():
+                        if chunk["type"] == "audio":
+                            f.write(chunk["data"])
+                        elif chunk["type"] == "WordBoundary":
+                            s = chunk["offset"] / 10_000_000.0
+                            d = chunk["duration"] / 10_000_000.0
+                            cues.append(SimpleNamespace(text=chunk["text"], start_s=s, end_s=s + max(0.05, d)))
+                if out_raw.exists() and out_raw.stat().st_size > 500:
+                    return cues
+            except Exception as exc:
+                last_err = exc
+                logger.warning("TTS attempt %d failed for voice=%s: %s", attempt, candidate, exc)
+                await asyncio.sleep(2.0 * attempt)
+    raise RuntimeError(f"TTS failed across voices {voices_to_try}: {last_err}")
 
 
 def render_episode_assets(
@@ -368,7 +385,7 @@ class YouTubeSeriesStore:
             timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
             voice_pref TEXT NOT NULL DEFAULT 'auto',
             theme_name TEXT NOT NULL DEFAULT 'cobalt',
-            privacy_status TEXT NOT NULL DEFAULT 'private',
+            privacy_status TEXT NOT NULL DEFAULT 'public',
             document_filename TEXT NOT NULL DEFAULT '',
             document_content TEXT NOT NULL DEFAULT '',
             planned_lesson_count INTEGER NOT NULL DEFAULT 5,
@@ -430,7 +447,7 @@ class YouTubeSeriesStore:
         daily_publish_time: str = "18:30",
         start_date: str = "",
         voice_pref: str = "auto",
-        privacy_status: str = "private",
+        privacy_status: str = "public",
         requested_lessons: Optional[int] = None,
         created_by: str = "platform-admin",
         generate_intro_video: bool = True,
@@ -440,9 +457,9 @@ class YouTubeSeriesStore:
         now = _now_iso()
         voice_key, voice_id = _choose_voice(voice_pref, title)
         theme = select_theme(title, category).name
-        vis = privacy_status.strip().lower() if privacy_status else "private"
+        vis = privacy_status.strip().lower() if privacy_status else "public"
         if vis not in {"private", "unlisted", "public"}:
-            vis = "private"
+            vis = "public"
 
         report = scan_quality_and_safety(title, content)
         auto_playlist_id = playlist_id.strip()
@@ -741,6 +758,37 @@ class YouTubeSeriesStore:
             except Exception as exc:
                 logger.warning("Immediate intro upload failed for %s: %s", series_id, exc)
         return self.get_series(series_id)
+
+    def update_series_visibility(self, series_id: str, privacy_status: str) -> Optional[Dict[str, Any]]:
+        s = self.get_series(series_id)
+        if not s:
+            return None
+        vis = (privacy_status or "public").strip().lower()
+        if vis not in {"public", "unlisted", "private"}:
+            raise ValueError("Visibility must be public, unlisted, or private.")
+        with postgres_db.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE youtube_series SET privacy_status=%s, updated_at=%s WHERE id=%s",
+                    (vis, _now_iso(), series_id),
+                )
+            conn.commit()
+        updated_videos: List[str] = []
+        errors: List[Dict[str, str]] = []
+        for ep in s.get("episodes", []):
+            vid = (ep.get("youtube_video_id") or "").strip()
+            if not vid:
+                continue
+            r = update_youtube_video_privacy(vid, vis)
+            if r.get("updated"):
+                updated_videos.append(vid)
+            else:
+                errors.append({"video_id": vid, "error": str(r.get("error", "Update failed"))})
+        if s.get("playlist_id"):
+            update_youtube_playlist_privacy(s["playlist_id"], s["title"], vis)
+        res = self.get_series(series_id) or {"id": series_id}
+        res["visibility_update"] = {"updated_videos": updated_videos, "errors": errors}
+        return res
 
     def reject_series(self, series_id: str, reason: str = "") -> Optional[Dict[str, Any]]:
         self.ensure_tables()

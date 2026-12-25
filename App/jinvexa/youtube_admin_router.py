@@ -103,7 +103,7 @@ async def create_yt_series(
     daily_publish_time: str = Form("18:30"),
     start_date: str = Form(""),
     voice_pref: str = Form("auto"),
-    privacy_status: str = Form("private"),
+    privacy_status: str = Form("public"),
     requested_lessons: Optional[str] = Form(None),
     content_text: str = Form(""),
     file: Optional[UploadFile] = File(None),
@@ -180,6 +180,23 @@ async def approve_yt_series(series_id: str, admin: Dict[str, Any] = Depends(get_
                 f"{CONNECTORS_YT}/series/{series_id}/approve",
                 json={"approved_by": admin.get("username", "platform-admin")},
                 timeout=180,
+            )
+        )
+    )
+
+
+class VisibilityBody(BaseModel):
+    privacy_status: str
+
+
+@router.patch("/series/{series_id}/visibility")
+async def update_yt_series_visibility(series_id: str, req: VisibilityBody, _admin: Dict[str, Any] = Depends(get_admin_user)):
+    return await run_in_threadpool(
+        lambda: _handle(
+            requests.patch(
+                f"{CONNECTORS_YT}/series/{series_id}/visibility",
+                json={"privacy_status": req.privacy_status},
+                timeout=60,
             )
         )
     )

@@ -30,7 +30,7 @@ class SeriesCreateReq(BaseModel):
     daily_publish_time: str = "18:30"
     start_date: str = ""
     voice_pref: str = "auto"
-    privacy_status: str = "private"
+    privacy_status: str = "public"
     requested_lessons: Optional[int] = None
     created_by: str = "platform-admin"
     generate_intro_video: bool = True
@@ -115,8 +115,15 @@ def youtube_analytics():
     data = fetch_channel_analytics(video_ids=video_ids)
     total_likes = sum(v.get("likes", 0) for v in (data.get("videos") or {}).values())
     total_comments = sum(v.get("comments", 0) for v in (data.get("videos") or {}).values())
+    total_series_views = sum(v.get("views", 0) for v in (data.get("videos") or {}).values())
+    # YouTube channel statistics.videoCount excludes private videos; report exact uploaded total too.
+    posted_total = len(video_ids)
+    playlist_item_total = sum(int(p.get("item_count") or 0) for p in (data.get("playlists") or []))
     return {
         **data,
+        "posted_episodes_total": posted_total,
+        "playlist_items_total": playlist_item_total,
+        "total_series_views": total_series_views,
         "total_series_likes": total_likes,
         "total_series_comments": total_comments,
         "next_scheduled_episode": next_ep,
@@ -168,6 +175,21 @@ def audit_series(series_id: str):
 def approve_series(series_id: str, req: ApproveReq):
     try:
         s = youtube_store.approve_series(series_id, approved_by=req.approved_by)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not s:
+        raise HTTPException(status_code=404, detail="YouTube series not found")
+    return s
+
+
+class VisibilityReq(BaseModel):
+    privacy_status: str
+
+
+@router.patch("/series/{series_id}/visibility")
+def set_series_visibility(series_id: str, req: VisibilityReq):
+    try:
+        s = youtube_store.update_series_visibility(series_id, req.privacy_status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not s:
