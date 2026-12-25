@@ -210,6 +210,7 @@ async def login(req: AuthCredentialsRequest, request: Request):
         extra_claims={
             "org_id": member["org_id"],
             "org_name": member.get("org_name", ""),
+            "org_logo_url": member.get("org_logo_url", ""),
             "membership_id": member["id"],
             "category": member.get("category", "employee"),
         },
@@ -223,6 +224,7 @@ async def login(req: AuthCredentialsRequest, request: Request):
             "role": "learner",
             "org_id": member["org_id"],
             "org_name": member.get("org_name", ""),
+            "org_logo_url": member.get("org_logo_url", ""),
             "membership_id": member["id"],
             "category": member.get("category", "employee"),
         },
@@ -256,8 +258,20 @@ async def get_me(current_user: Dict[str, Any] = Depends(get_current_user)):
         profile = UserProfile(user_id=uid)
         await _run_sync(backend.save_profile, profile)
     stats = await _run_sync(backend.get_user_stats, uid)
+    user_payload = dict(current_user)
+    if user_payload.get("org_id"):
+        def _fetch_org_brand():
+            r = requests.get(f"{CONNECTORS_BASE}/org/organisations/{user_payload['org_id']}", timeout=5)
+            return r.json() if r.status_code == 200 else None
+        try:
+            org = await _run_sync(_fetch_org_brand)
+            if org:
+                user_payload["org_name"] = org.get("name") or user_payload.get("org_name") or ""
+                user_payload["org_logo_url"] = org.get("logo_url") or ""
+        except Exception:
+            pass
     return {
-        "user": current_user,
+        "user": user_payload,
         "profile": profile.to_dict(),
         "stats": stats,
     }
@@ -968,6 +982,7 @@ async def admin_login(req: AuthCredentialsRequest, request: Request):
         extra_claims={
             "org_id": member["org_id"],
             "org_name": member.get("org_name", ""),
+            "org_logo_url": member.get("org_logo_url", ""),
             "membership_id": member["id"],
             "scope_unit_ids": member.get("scope_unit_ids") or [],
             "scope_group_ids": member.get("scope_group_ids") or [],
@@ -982,6 +997,7 @@ async def admin_login(req: AuthCredentialsRequest, request: Request):
             "role": member["role"],
             "org_id": member["org_id"],
             "org_name": member.get("org_name", ""),
+            "org_logo_url": member.get("org_logo_url", ""),
             "membership_id": member["id"],
             "scope_unit_ids": member.get("scope_unit_ids") or [],
             "scope_group_ids": member.get("scope_group_ids") or [],
@@ -1129,7 +1145,7 @@ async def admin_upload_curated(
                         "filename": filename,
                     },
                 },
-                timeout=30,
+                timeout=60,
             )
             return vr.json() if vr.status_code == 200 else {"indexed": False, "status_code": vr.status_code}
         except Exception as exc:
@@ -1228,7 +1244,7 @@ async def admin_chat_curated_document(
         qr = requests.post(
             f"{VECTORS_BASE}/query",
             json={"doc_id": curated_id, "question": req.question.strip(), "top_k": req.top_k},
-            timeout=30,
+            timeout=60,
         )
         qr.raise_for_status()
         return chunks_count, qr.json().get("results", [])

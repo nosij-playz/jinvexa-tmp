@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from typing import List
@@ -12,8 +13,13 @@ import numpy as np
 logger = logging.getLogger("Vectors.jinvexa.embedder")
 
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
+CACHE_DIR = os.getenv("FASTEMBED_CACHE_PATH", "/root/.cache/fastembed")
 _model_lock = threading.Lock()
 _embed_model = None
+
+
+def is_model_loaded() -> bool:
+    return _embed_model is not None
 
 
 def get_model():
@@ -23,9 +29,22 @@ def get_model():
             if _embed_model is None:
                 from fastembed import TextEmbedding
 
-                logger.info("Loading free embedding model: %s", MODEL_NAME)
-                _embed_model = TextEmbedding(model_name=MODEL_NAME)
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                logger.info("Loading free embedding model: %s (cache=%s)", MODEL_NAME, CACHE_DIR)
+                _embed_model = TextEmbedding(model_name=MODEL_NAME, cache_dir=CACHE_DIR)
     return _embed_model
+
+
+def warm_model_background() -> None:
+    """Pre-load the embedding model in a daemon thread so the first query does not time out."""
+    def _runner():
+        try:
+            get_model()
+            logger.info("Embedding model warmed and ready: %s", MODEL_NAME)
+        except Exception as exc:
+            logger.warning("Background model warm-up failed (will retry on first request): %s", exc)
+
+    threading.Thread(target=_runner, name="vectors-model-warmup", daemon=True).start()
 
 
 def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> List[str]:

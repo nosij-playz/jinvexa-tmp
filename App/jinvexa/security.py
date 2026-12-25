@@ -256,6 +256,7 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         "role": str(payload.get("role", "learner")),
         "org_id": payload.get("org_id"),
         "org_name": payload.get("org_name"),
+        "org_logo_url": payload.get("org_logo_url"),
         "membership_id": payload.get("membership_id"),
         "category": payload.get("category"),
         "scope_unit_ids": payload.get("scope_unit_ids") or [],

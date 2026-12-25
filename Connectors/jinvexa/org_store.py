@@ -68,6 +68,7 @@ class OrgStore:
             quota_users INTEGER NOT NULL DEFAULT 500,
             quota_courses INTEGER NOT NULL DEFAULT 100,
             status TEXT NOT NULL DEFAULT 'invited',
+            logo_url TEXT NOT NULL DEFAULT '',
             onboarding_token_hash TEXT,
             onboarding_expires_at TEXT,
             created_at TEXT NOT NULL,
@@ -228,6 +229,7 @@ class OrgStore:
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_audit_logs_org_created ON audit_logs(org_id, created_at DESC);
+        ALTER TABLE organisations ADD COLUMN IF NOT EXISTS logo_url TEXT NOT NULL DEFAULT '';
         """
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -341,6 +343,33 @@ class OrgStore:
         d = dict(row)
         d.pop("onboarding_token_hash", None)
         return d
+
+    def update_organisation_profile(
+        self,
+        org_id: str,
+        name: Optional[str] = None,
+        logo_url: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        self.ensure_tables()
+        updates = ["updated_at=%s"]
+        params: List[Any] = [_now_iso()]
+        if name is not None and name.strip():
+            updates.append("name=%s")
+            params.append(name.strip())
+        if logo_url is not None:
+            updates.append("logo_url=%s")
+            params.append(logo_url.strip())
+        params.append(org_id)
+        with postgres_db.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE organisations SET {', '.join(updates)} WHERE id=%s",
+                    tuple(params),
+                )
+                if cur.rowcount == 0:
+                    return None
+            conn.commit()
+        return self.get_organisation(org_id)
 
     def set_organisation_status(self, org_id: str, status: str) -> Optional[Dict[str, Any]]:
         self.ensure_tables()
@@ -536,6 +565,7 @@ class OrgStore:
             return None
         safe = self._safe_member(d)
         safe["org_name"] = org.get("name", "")
+        safe["org_logo_url"] = org.get("logo_url", "")
         return safe
 
     def get_member(self, org_id: str, membership_id: str) -> Optional[Dict[str, Any]]:

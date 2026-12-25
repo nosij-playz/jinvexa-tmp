@@ -211,6 +211,7 @@ services:
       VAULT_SECRET_ID_FILE: /vault/auth/secret_id
       DB_HOST: db
       DB_PORT: "5432"
+      FASTEMBED_CACHE_PATH: /root/.cache/fastembed
     volumes:
       - vault_auth_connectors:/vault/auth:ro
       - vectors_cache:/root/.cache

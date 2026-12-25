@@ -279,6 +279,52 @@ class OrgStatusReq(BaseModel):
     status: str = Field(..., pattern="^(active|suspended|expired)$")
 
 
+class OrgProfileUpdateReq(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=160)
+    logo_url: Optional[str] = Field(default=None, max_length=1024)
+
+
+@router.get("/profile")
+async def get_org_profile(user: Dict[str, Any] = Depends(get_any_admin_user)):
+    """Return the active organisation's name and branding logo URL for org admins."""
+    org_id = _require_org_scope(user)
+    return await run_in_threadpool(
+        lambda: _handle_resp(requests.get(f"{CONNECTORS_ORG}/organisations/{org_id}", timeout=10))
+    )
+
+
+@router.patch("/profile")
+async def update_org_profile(req: OrgProfileUpdateReq, user: Dict[str, Any] = Depends(get_any_admin_user)):
+    """Allow an organisation Main Admin to update branding (name & logo URL)."""
+    org_id = _require_org_scope(user, ("org_main_admin",))
+    logo = req.logo_url.strip() if req.logo_url is not None else None
+    if logo and not (logo.startswith("https://") or logo.startswith("http://") or logo.startswith("/")):
+        raise HTTPException(status_code=400, detail="Logo URL must start with https://, http://, or /")
+    payload = {"name": req.name.strip() if req.name is not None else None, "logo_url": logo}
+    def _do():
+        res = _handle_resp(requests.patch(f"{CONNECTORS_ORG}/organisations/{org_id}/profile", json=payload, timeout=10))
+        _audit(user, "org_branding_updated", org_id=org_id, resource_type="organisation", resource_id=org_id,
+               details={"logo_url_set": bool(res.get("logo_url")), "name": res.get("name")})
+        return res
+    return await run_in_threadpool(_do)
+
+
+@router.get("/my-org")
+async def get_my_org_branding(user: Dict[str, Any] = Depends(get_current_user)):
+    """Return minimal org branding (id, name, logo_url) for a logged-in organisation learner."""
+    _feature_enabled()
+    org_id = user.get("org_id")
+    if not org_id:
+        return {"org_id": None, "name": "", "logo_url": ""}
+    def _do():
+        r = requests.get(f"{CONNECTORS_ORG}/organisations/{org_id}", timeout=10)
+        if r.status_code != 200:
+            return {"org_id": org_id, "name": user.get("org_name") or "", "logo_url": user.get("org_logo_url") or ""}
+        org = r.json()
+        return {"org_id": org_id, "name": org.get("name") or "", "logo_url": org.get("logo_url") or ""}
+    return await run_in_threadpool(_do)
+
+
 @router.post("/platform/organisations/{org_id}/status")
 async def platform_set_org_status(org_id: str, req: OrgStatusReq, admin: Dict[str, Any] = Depends(get_admin_user)):
     """PA-013/014/015: Suspend, reactivate, or mark an organisation expired."""
@@ -545,7 +591,7 @@ async def generate_org_course(req: GenerateOrgCourseReq, user: Dict[str, Any] = 
                 "doc_ids": req.reference_doc_ids or None,
                 "top_k": 6,
             },
-            timeout=30,
+            timeout=60,
         )
         retrieved = qr.json().get("results", []) if qr.status_code == 200 else []
         citations = [

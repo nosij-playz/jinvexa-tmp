@@ -21,6 +21,15 @@ class OrgCreateReq(BaseModel):
     onboarding_expires_days: int = 7
 
 
+class OrgStatusReq(BaseModel):
+    status: str
+
+
+class OrgProfileUpdateReq(BaseModel):
+    name: Optional[str] = None
+    logo_url: Optional[str] = None
+
+
 class OnboardCompleteReq(BaseModel):
     username: str
     password: str
@@ -184,6 +193,14 @@ def get_org(org_id: str):
 @router.post("/organisations/{org_id}/onboarding-link")
 def reissue_onboarding(org_id: str, expires_days: int = 7):
     res = org_store.reissue_onboarding_token(org_id, expires_days=expires_days)
+    if not res:
+        raise HTTPException(status_code=404, detail="Organisation not found")
+    return res
+
+
+@router.patch("/organisations/{org_id}/profile")
+def update_org_profile(org_id: str, req: OrgProfileUpdateReq):
+    res = org_store.update_organisation_profile(org_id, name=req.name, logo_url=req.logo_url)
     if not res:
         raise HTTPException(status_code=404, detail="Organisation not found")
     return res
