@@ -24,6 +24,7 @@ Public API is strictly preserved:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -38,8 +39,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 WIDTH = 1280
 HEIGHT = 720
-FPS = 24
-RENDER_FPS = 15  # Smooth motion-graphics generation rate (encoded to 24 fps H.264)
+OUTPUT_WIDTH = 1920
+OUTPUT_HEIGHT = 1080
+FPS = 30
+RENDER_FPS = 30  # Native 1:1 30 fps rendering (zero frame-duplication judder)
 MIN_AUDIO_DURATION_SECONDS = 150.0
 MIN_VIDEO_DURATION_SECONDS = 180.0
 TARGET_CHAPTER_DURATION_SECONDS = max(MIN_AUDIO_DURATION_SECONDS, MIN_VIDEO_DURATION_SECONDS)
@@ -82,6 +85,61 @@ PALETTE_CYCLE = [
     (ACCENT_INDIGO, ACCENT_INDIGO_SOFT, ACCENT_INDIGO_RING),
     (ACCENT_AMBER, ACCENT_AMBER_SOFT, ACCENT_AMBER_RING),
 ]
+
+
+@dataclass(frozen=True)
+class VideoTheme:
+    name: str
+    bg_top: tuple[int, int, int]
+    bg_bottom: tuple[int, int, int]
+    ambient_primary: tuple[int, int, int]
+    ambient_secondary: tuple[int, int, int]
+    accent: tuple[int, int, int]
+    accent_soft: tuple[int, int, int]
+    accent_ring: tuple[int, int, int]
+    dot_color: tuple[int, int, int]
+
+
+THEMES: dict[str, VideoTheme] = {
+    "cobalt": VideoTheme(
+        "cobalt", (255, 255, 255), (244, 247, 252),
+        (224, 239, 255), (221, 247, 242),
+        ACCENT_BLUE, ACCENT_BLUE_SOFT, ACCENT_BLUE_RING, (224, 232, 242),
+    ),
+    "teal": VideoTheme(
+        "teal", (255, 255, 255), (242, 250, 248),
+        (204, 251, 241), (224, 242, 254),
+        ACCENT_TEAL, ACCENT_TEAL_SOFT, ACCENT_TEAL_RING, (214, 235, 231),
+    ),
+    "indigo": VideoTheme(
+        "indigo", (255, 255, 255), (245, 244, 254),
+        (224, 231, 255), (224, 242, 254),
+        ACCENT_INDIGO, ACCENT_INDIGO_SOFT, ACCENT_INDIGO_RING, (226, 225, 244),
+    ),
+    "amber": VideoTheme(
+        "amber", (255, 255, 255), (253, 250, 243),
+        (254, 243, 199), (224, 242, 254),
+        ACCENT_AMBER, ACCENT_AMBER_SOFT, ACCENT_AMBER_RING, (238, 230, 214),
+    ),
+}
+
+
+def select_theme(course_title: str = "", chapter_title: str = "", theme_name: str | None = None) -> VideoTheme:
+    """Pick a distinct light editorial theme automatically from course subject (or explicit override)."""
+    if theme_name and theme_name.lower() in THEMES:
+        return THEMES[theme_name.lower()]
+    text = f"{course_title} {chapter_title}".lower()
+    if any(k in text for k in ("design", "ux", "product", "leadership", "business", "marketing", "finance", "hr", "communication")):
+        return THEMES["amber"]
+    if any(k in text for k in ("machine learning", "data", "ai", "biology", "health", "psychology", "analytics", "statistics", "ml", "science")):
+        return THEMES["teal"]
+    if any(k in text for k in ("strategy", "security", "cloud", "governance", "compliance", "law", "ethics", "management")):
+        return THEMES["indigo"]
+    if any(k in text for k in ("system", "distributed", "database", "algorithm", "backend", "api", "python", "code", "engineering", "network")):
+        return THEMES["cobalt"]
+    keys = ("cobalt", "teal", "indigo", "amber")
+    idx = sum(ord(ch) for ch in text) % len(keys) if text.strip() else 0
+    return THEMES[keys[idx]]
 
 
 def _clamp(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -215,27 +273,65 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
                 )
             )
             lowered = narration.lower()
+            title_lower = title.lower()
             code_match = re.search(r"```[^\n]*\n([\s\S]*?)```", section_text)
             code_snippet = code_match.group(1).strip() if code_match else ""
             percentages = tuple(float(value) for value in re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)\s*%", narration))
             if code_snippet and group_index == 0:
                 visual = "code"
-            elif any(word in section_title.lower() for word in ("recap", "summary", "takeaway", "conclusion", "review")):
+            elif any(word in title_lower for word in ("recap", "summary", "takeaway", "conclusion", "review", "checklist")):
                 visual = "recap"
-            elif any(word in lowered for word in ("step", "process", "first", "then", "sequence", "workflow", "pipeline")):
-                visual = "flow"
-            elif any(word in lowered for word in ("network", "neuron", "layer", "connect", "architecture", "system", "node")):
-                visual = "network"
-            elif any(word in lowered for word in ("compare", "versus", "vs", "difference", "whereas", "while", "contrast")):
-                visual = "compare"
-            elif len(percentages) >= 2 and any(word in lowered for word in ("data", "chart", "metric", "increase", "decrease", "percentage", "growth", "performance")):
+            elif len(percentages) >= 2:
                 visual = "chart"
+            elif any(word in title_lower for word in ("vs", "versus", "compare", "comparison", "trade-off", "tradeoff", "difference")):
+                visual = "compare"
+            elif any(word in title_lower for word in ("flow", "step", "pipeline", "lifecycle", "workflow", "process", "journey")):
+                visual = "flow"
+            elif any(word in title_lower for word in ("architecture", "network", "topology", "cluster", "serving", "diagram")):
+                visual = "network"
+            elif any(word in lowered for word in ("versus", "vs.", "trade-off", "on the other hand", "whereas", "in contrast")):
+                visual = "compare"
+            elif any(word in lowered for word in ("step by step", "first,", "second,", "finally,", "pipeline", "workflow")):
+                visual = "flow"
+            elif any(word in lowered for word in ("topology", "gateway", "load balancer", "consensus ring", "neural network", "microservices")):
+                visual = "network"
             else:
                 visual = "concept"
             raw.append(Scene(title[:90], narration, visual, percentages[:6], code_snippet if visual == "code" else ""))
 
+    def _dedupe_visuals(items: list[Scene]) -> list[Scene]:
+        """Prevent consecutive/repetitive diagrams with chapter-seeded rotation."""
+        if len(items) <= 1:
+            return items
+        seed_bytes = hashlib.sha256(f"{chapter_title}|{lesson_text[:120]}".encode("utf-8")).digest()
+        base_fallbacks = ("concept", "flow", "compare", "network")
+        shift = seed_bytes[0] % len(base_fallbacks)
+        fallbacks = base_fallbacks[shift:] + base_fallbacks[:shift]
+
+        out: list[Scene] = []
+        used_counts: dict[str, int] = {}
+        for idx, sc in enumerate(items):
+            vt = sc.visual_type
+            prev_vt = out[-1].visual_type if out else None
+            # Keep explicit code/recap/chart when data matches; diversify everything else if repeated
+            # or if the opening scene would always default to the same template.
+            if vt not in ("code", "recap", "chart") and (
+                vt == prev_vt
+                or used_counts.get(vt, 0) >= 2
+                or (idx == 0 and vt == "concept" and (seed_bytes[1] % 2 == 1) and len(items) >= 4)
+            ):
+                candidates = [c for c in fallbacks if c != prev_vt]
+                rot = seed_bytes[(idx + 1) % len(seed_bytes)] % len(candidates)
+                rotated = candidates[rot:] + candidates[:rot]
+                rotated.sort(key=lambda c: used_counts.get(c, 0))
+                vt = rotated[0]
+            out.append(Scene(sc.title, sc.narration, vt, sc.chart_values, sc.code_snippet))
+            used_counts[vt] = used_counts.get(vt, 0) + 1
+        return out
+
     if len(raw) <= max_scenes:
-        return raw or [Scene(chapter_title or "Chapter", _plain_text(lesson_text) or "Lesson overview", "concept")]
+        planned = raw or [Scene(chapter_title or "Chapter", _plain_text(lesson_text) or "Lesson overview", "concept")]
+        return _dedupe_visuals(planned)
 
     merged: list[Scene] = []
     for index in range(max_scenes):
@@ -249,7 +345,7 @@ def plan_scenes(lesson_text: str, chapter_title: str, max_scenes: int = 7) -> li
             tuple(value for scene in chunk for value in scene.chart_values)[:6],
             next((scene.code_snippet for scene in chunk if scene.code_snippet), ""),
         ))
-    return merged
+    return _dedupe_visuals(merged)
 
 
 _FONT_CACHE: dict[tuple[int, bool], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
@@ -323,29 +419,30 @@ def _extract_points(scene: Scene, count: int = 3) -> list[str]:
     return cleaned
 
 
-def _build_base_canvas() -> Image.Image:
-    """Create the reusable crisp white/alabaster editorial canvas with dot grid & soft glows."""
-    base = Image.new("RGBA", (WIDTH, HEIGHT), (*BG_TOP, 255))
+def _build_base_canvas(theme: VideoTheme | None = None) -> Image.Image:
+    """Create the reusable crisp white/light editorial canvas with theme-matched dot grid & soft glows."""
+    th = theme or THEMES["cobalt"]
+    base = Image.new("RGBA", (WIDTH, HEIGHT), (*th.bg_top, 255))
     draw = ImageDraw.Draw(base)
 
-    # Subtle vertical pure-white -> alabaster gradient
+    # Subtle vertical pure-white -> theme alabaster gradient
     for y in range(HEIGHT):
         t = y / float(HEIGHT - 1)
-        rgb = _mix_rgb(BG_TOP, BG_BOTTOM, t)
+        rgb = _mix_rgb(th.bg_top, th.bg_bottom, t)
         draw.line((0, y, WIDTH, y), fill=(*rgb, 255))
 
     # Ultra-soft ambient corner washes (separate colored transparent layers prevent dark blur halo!)
-    blue_glow = Image.new("RGBA", (WIDTH, HEIGHT), (*AMBIENT_BLUE, 0))
-    bgdraw = ImageDraw.Draw(blue_glow)
-    bgdraw.ellipse((WIDTH - 420, -240, WIDTH + 220, 400), fill=(*AMBIENT_BLUE, 155))
-    blue_glow = blue_glow.filter(ImageFilter.GaussianBlur(radius=95))
-    base = Image.alpha_composite(base, blue_glow)
+    primary_glow = Image.new("RGBA", (WIDTH, HEIGHT), (*th.ambient_primary, 0))
+    pgdraw = ImageDraw.Draw(primary_glow)
+    pgdraw.ellipse((WIDTH - 420, -240, WIDTH + 220, 400), fill=(*th.ambient_primary, 155))
+    primary_glow = primary_glow.filter(ImageFilter.GaussianBlur(radius=95))
+    base = Image.alpha_composite(base, primary_glow)
 
-    teal_glow = Image.new("RGBA", (WIDTH, HEIGHT), (*AMBIENT_TEAL, 0))
-    tgdraw = ImageDraw.Draw(teal_glow)
-    tgdraw.ellipse((-240, HEIGHT - 340, 380, HEIGHT + 240), fill=(*AMBIENT_TEAL, 130))
-    teal_glow = teal_glow.filter(ImageFilter.GaussianBlur(radius=95))
-    base = Image.alpha_composite(base, teal_glow)
+    secondary_glow = Image.new("RGBA", (WIDTH, HEIGHT), (*th.ambient_secondary, 0))
+    sgdraw = ImageDraw.Draw(secondary_glow)
+    sgdraw.ellipse((-240, HEIGHT - 340, 380, HEIGHT + 240), fill=(*th.ambient_secondary, 130))
+    secondary_glow = secondary_glow.filter(ImageFilter.GaussianBlur(radius=95))
+    base = Image.alpha_composite(base, secondary_glow)
 
     # Whisper-light architectural dot grid in the middle zone
     dot_layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
@@ -353,12 +450,12 @@ def _build_base_canvas() -> Image.Image:
     spacing = 36
     for y in range(96, HEIGHT - 96, spacing):
         for x in range(54, WIDTH - 54, spacing):
-            ddraw.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(*DOT_COLOR, 145))
+            ddraw.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(*th.dot_color, 145))
     base = Image.alpha_composite(base, dot_layer)
 
     # Crisp thin top brand hairline
     tdraw = ImageDraw.Draw(base)
-    tdraw.rectangle((0, 0, WIDTH, 4), fill=(*ACCENT_BLUE, 255))
+    tdraw.rectangle((0, 0, WIDTH, 4), fill=(*th.accent, 255))
     return base
 
 
@@ -472,10 +569,12 @@ def _draw_header(
     total_scenes: int,
     global_t: float,
     speaking: bool,
+    theme: VideoTheme | None = None,
 ) -> None:
+    th = theme or THEMES["cobalt"]
     draw = ImageDraw.Draw(canvas)
-    # Left: cobalt brand mark + uppercase course eyebrow
-    draw.rounded_rectangle((64, 34, 86, 56), radius=6, fill=(*ACCENT_BLUE, 255))
+    # Left: themed brand mark + uppercase course eyebrow
+    draw.rounded_rectangle((64, 34, 86, 56), radius=6, fill=(*th.accent, 255))
     draw.ellipse((71, 41, 79, 49), fill=(*WHITE, 255))
     draw.text(
         (98, 45),
@@ -495,15 +594,15 @@ def _draw_header(
             draw.rounded_rectangle(
                 (wx + i * 7, y_mid - bh // 2, wx + i * 7 + 4, y_mid + bh // 2),
                 radius=2,
-                fill=(*ACCENT_BLUE, 220),
+                fill=(*th.accent, 220),
             )
     pill_box = (WIDTH - 134, 30, WIDTH - 64, 60)
-    draw.rounded_rectangle(pill_box, radius=15, fill=(*ACCENT_BLUE_SOFT, 255), outline=(*ACCENT_BLUE_RING, 255), width=1)
+    draw.rounded_rectangle(pill_box, radius=15, fill=(*th.accent_soft, 255), outline=(*th.accent_ring, 255), width=1)
     draw.text(
         ((pill_box[0] + pill_box[2]) // 2, 45),
         f"{scene_index + 1:02d} / {total_scenes:02d}",
         font=_font(14, True),
-        fill=(*ACCENT_BLUE, 255),
+        fill=(*th.accent, 255),
         anchor="mm",
     )
 
@@ -994,7 +1093,9 @@ def _draw_footer_and_captions(
     caption_text: str,
     global_progress: float,
     scene_boundaries: Sequence[float],
+    theme: VideoTheme | None = None,
 ) -> None:
+    th = theme or THEMES["cobalt"]
     # Crisp white floating subtitle pill bar
     bar = (64, HEIGHT - 96, WIDTH - 64, HEIGHT - 34)
     _draw_shadowed_card(
@@ -1009,7 +1110,7 @@ def _draw_footer_and_captions(
         shadow_blur=10,
     )
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((bar[0] + 14, bar[1] + 15, bar[0] + 19, bar[3] - 15), radius=3, fill=(*ACCENT_BLUE, 255))
+    draw.rounded_rectangle((bar[0] + 14, bar[1] + 15, bar[0] + 19, bar[3] - 15), radius=3, fill=(*th.accent, 255))
     if caption_text:
         cap_font = _font(18)
         lines = _wrap(draw, caption_text, cap_font, WIDTH - 200)
@@ -1021,7 +1122,7 @@ def _draw_footer_and_captions(
     draw.rectangle((0, rail_y0, WIDTH, rail_y1), fill=(*BORDER_LIGHT, 255))
     fill_w = int(WIDTH * _clamp(global_progress))
     if fill_w > 0:
-        draw.rectangle((0, rail_y0, fill_w, rail_y1), fill=(*ACCENT_BLUE, 255))
+        draw.rectangle((0, rail_y0, fill_w, rail_y1), fill=(*th.accent, 255))
     for b in scene_boundaries:
         tx = int(WIDTH * _clamp(b))
         if 4 < tx < WIDTH - 4:
@@ -1094,20 +1195,27 @@ def render_chapter_video(
     audio_bytes: bytes,
     narration_duration_seconds: float | None = None,
     word_cues: Sequence[object] | None = None,
+    scene_durations: Sequence[float] | None = None,
+    enforce_min_duration: bool = True,
+    theme: str | None = None,
+    resolution: str = "1080p",
 ) -> tuple[bytes, bytes, float]:
-    """Render a white/light-theme animated H.264 MP4 with AAC narration and captions."""
+    """Render a white/light-theme animated 1080p (or 720p) H.264 MP4 with AAC narration and captions."""
     if not audio_bytes:
         raise ValueError("Narration audio is required to render a chapter video")
 
+    video_theme = select_theme(course_title, chapter_title, theme_name=theme)
     scenes = plan_scenes(lesson_text, chapter_title)
     with tempfile.TemporaryDirectory(prefix="jinvexa-video-") as temp:
         root = Path(temp)
         audio_path = root / "narration.mp3"
         audio_path.write_bytes(audio_bytes)
         audio_duration = probe_audio_duration(audio_path)
-        # The encoded narration is already padded to the chapter floor. Drive
-        # frames from that exact duration so the MP4 never ends after its audio.
-        video_duration = max(MIN_VIDEO_DURATION_SECONDS, audio_duration) if audio_duration + 0.25 < MIN_VIDEO_DURATION_SECONDS else audio_duration
+        # Drive video strictly from exact audio duration so A/V never drifts.
+        if enforce_min_duration and audio_duration + 0.25 < MIN_VIDEO_DURATION_SECONDS:
+            video_duration = MIN_VIDEO_DURATION_SECONDS
+        else:
+            video_duration = audio_duration
         caption_duration = min(narration_duration_seconds or audio_duration, audio_duration)
 
         plain_script = _plain_text(lesson_text)[:5000]
@@ -1121,30 +1229,47 @@ def render_chapter_video(
         srt_path, vtt_path = root / "captions.srt", root / "captions.vtt"
         _write_subtitles(cues, srt_path, vtt_path)
 
-        # Compute scene timeline proportionally to word count
-        total_words = max(1, sum(len(scene.narration.split()) for scene in scenes))
+        # Compute scene timeline: exact per-scene durations when provided, else word-count proportional.
         timeline: list[tuple[float, float, Scene, list[str]]] = []
         cursor = 0.0
         boundaries: list[float] = []
-        for scene in scenes:
-            dur = video_duration * max(1, len(scene.narration.split())) / total_words
-            timeline.append((cursor, cursor + dur, scene, _extract_points(scene, 3)))
-            cursor += dur
-            if cursor < video_duration - 0.1:
-                boundaries.append(cursor / video_duration)
+        if scene_durations and len(scene_durations) == len(scenes):
+            total_sd = max(0.01, sum(max(0.1, float(d)) for d in scene_durations))
+            scale = video_duration / total_sd
+            for scene, raw_d in zip(scenes, scene_durations):
+                dur = max(0.1, float(raw_d)) * scale
+                timeline.append((cursor, cursor + dur, scene, _extract_points(scene, 3)))
+                cursor += dur
+                if cursor < video_duration - 0.1:
+                    boundaries.append(cursor / video_duration)
+        else:
+            total_words = max(1, sum(len(scene.narration.split()) for scene in scenes))
+            for scene in scenes:
+                dur = video_duration * max(1, len(scene.narration.split())) / total_words
+                timeline.append((cursor, cursor + dur, scene, _extract_points(scene, 3)))
+                cursor += dur
+                if cursor < video_duration - 0.1:
+                    boundaries.append(cursor / video_duration)
 
-        base_canvas = _build_base_canvas()
+        base_canvas = _build_base_canvas(video_theme)
         silent_video = root / "silent.mp4"
         output_path = root / "chapter.mp4"
 
+        use_1080p = str(resolution or "1080p").lower() != "720p"
+        vf_args = (
+            ["-vf", f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:flags=lanczos,unsharp=3:3:0.3:3:3:0.0"]
+            if use_1080p
+            else []
+        )
         ffmpeg_cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-s", f"{WIDTH}x{HEIGHT}", "-pix_fmt", "rgb24",
             "-r", str(RENDER_FPS), "-i", "-",
-            "-r", str(FPS),
-            "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "22",
-            "-pix_fmt", "yuv420p",
+            *vf_args,
+            "-c:v", "libx264", "-threads", "4", "-preset", "veryfast", "-crf", "20",
+            "-profile:v", "high", "-level", "4.1",
+            "-pix_fmt", "yuv420p", "-g", str(FPS * 2),
             str(silent_video),
         ]
         total_frames = max(1, int(round(video_duration * RENDER_FPS)))
@@ -1157,9 +1282,30 @@ def render_chapter_video(
         )
         assert proc.stdin is not None
         try:
+            def _render_scene_frame(idx: int, t_val: float, local_t_val: float, prog_val: float, caption_val: str, speaking_val: bool) -> Image.Image:
+                _, _, sc, pts = timeline[idx]
+                img = base_canvas.copy()
+                _draw_header(img, course_title, idx, len(timeline), global_t=t_val, speaking=speaking_val, theme=video_theme)
+                _draw_title_block(img, sc, local_t_val)
+                if sc.visual_type == "flow":
+                    _draw_flow_scene(img, pts, local_t_val, prog_val)
+                elif sc.visual_type == "network":
+                    _draw_network_scene(img, pts, local_t_val, prog_val)
+                elif sc.visual_type == "compare":
+                    _draw_compare_scene(img, pts, local_t_val, prog_val)
+                elif sc.visual_type == "chart":
+                    _draw_chart_scene(img, pts, local_t_val, prog_val, sc.chart_values)
+                elif sc.visual_type == "code":
+                    _draw_code_scene(img, sc.code_snippet, pts, local_t_val, prog_val)
+                elif sc.visual_type == "recap":
+                    _draw_recap_scene(img, pts, local_t_val, prog_val)
+                else:
+                    _draw_concept_scene(img, pts, local_t_val, prog_val)
+                _draw_footer_and_captions(img, caption_val, t_val / max(0.01, video_duration), boundaries, theme=video_theme)
+                return img
+
             scene_cursor = 0
-            last_state_key = None
-            last_rgb_bytes = b""
+            crossfade_s = 0.35
             for frame_idx in range(total_frames):
                 t = frame_idx / float(RENDER_FPS)
                 while scene_cursor < len(timeline) - 1 and t >= timeline[scene_cursor][1]:
@@ -1172,47 +1318,20 @@ def render_chapter_video(
                 fallback_caption = points[0] if points else scene.title
                 caption = _active_caption(cues, t, fallback_caption) if speaking else scene.title
 
-                # Smooth full-rate frames during each scene's intro animation window (0..2.8s).
-                # During calm reading holds, step lightweight pulse/waveform/progress animations
-                # at 3-4 Hz and reuse the encoded RGB buffer between steps (10x faster!).
-                if local_t <= 2.8:
-                    state_key = ("intro", scene_cursor, frame_idx)
-                else:
-                    anim_step = int(local_t * 3.0) if speaking else int(local_t * 0.5)
-                    prog_step = int(progress * 20)
-                    state_key = ("hold", scene_cursor, anim_step, prog_step, caption, speaking)
+                frame = _render_scene_frame(scene_cursor, t, local_t, progress, caption, speaking)
 
-                if state_key != last_state_key:
-                    frame = base_canvas.copy()
-                    _draw_header(
-                        frame, course_title, scene_cursor, len(timeline),
-                        global_t=t, speaking=speaking,
-                    )
-                    _draw_title_block(frame, scene, local_t)
+                # Smooth cross-fade transition during the first 0.35s of a new scene.
+                if scene_cursor > 0 and local_t < crossfade_s:
+                    prev_start, prev_end, _, _ = timeline[scene_cursor - 1]
+                    prev_local = max(0.0, prev_end - prev_start)
+                    prev_frame = _render_scene_frame(scene_cursor - 1, t, prev_local, 1.0, caption, speaking)
+                    alpha = _ease_out_cubic(local_t / crossfade_s)
+                    frame = Image.blend(prev_frame, frame, alpha)
 
-                    if scene.visual_type == "flow":
-                        _draw_flow_scene(frame, points, local_t, progress)
-                    elif scene.visual_type == "network":
-                        _draw_network_scene(frame, points, local_t, progress)
-                    elif scene.visual_type == "compare":
-                        _draw_compare_scene(frame, points, local_t, progress)
-                    elif scene.visual_type == "chart":
-                        _draw_chart_scene(frame, points, local_t, progress, scene.chart_values)
-                    elif scene.visual_type == "code":
-                        _draw_code_scene(frame, scene.code_snippet, points, local_t, progress)
-                    elif scene.visual_type == "recap":
-                        _draw_recap_scene(frame, points, local_t, progress)
-                    else:
-                        _draw_concept_scene(frame, points, local_t, progress)
-
-                    _draw_footer_and_captions(frame, caption, t / video_duration, boundaries)
-                    last_rgb_bytes = frame.convert("RGB").tobytes()
-                    last_state_key = state_key
-
-                proc.stdin.write(last_rgb_bytes)
+                proc.stdin.write(frame.convert("RGB").tobytes())
             proc.stdin.close()
             stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-            rc = proc.wait(timeout=max(180, int(video_duration * 6)))
+            rc = proc.wait(timeout=max(240, int(video_duration * 8)))
             if rc != 0:
                 raise RuntimeError(f"FFmpeg rawvideo encode failed ({rc}): {stderr_out}")
         except Exception:
@@ -1220,13 +1339,15 @@ def render_chapter_video(
                 proc.kill()
             raise
 
-        # Mux video + narration AAC + embedded mov_text captions
+        # Mux video + narration AAC + embedded mov_text captions with strict A/V timestamp lock
         subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-i", str(silent_video), "-i", str(audio_path), "-i", str(srt_path),
                 "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-c:v", "copy",
+                "-af", "aresample=async=1:first_pts=0",
+                "-c:a", "aac", "-b:a", "128k",
                 "-c:s", "mov_text", "-movflags", "+faststart",
                 str(output_path),
             ],
