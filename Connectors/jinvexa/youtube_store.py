@@ -24,7 +24,7 @@ from Connectors.jinvexa.files_client import FilesContainerClient
 files_client = FilesContainerClient()
 from Connectors.jinvexa.llm_client import get_llm_settings
 from Connectors.jinvexa.video_generator import probe_audio_duration, render_chapter_video, select_theme
-from Connectors.jinvexa.youtube_uploader import delete_youtube_video, upload_bytes_to_youtube, youtube_credentials_status
+from Connectors.jinvexa.youtube_uploader import create_youtube_playlist, delete_youtube_video, upload_bytes_to_youtube, youtube_credentials_status
 
 logger = logging.getLogger("Connectors.jinvexa.youtube_store")
 
@@ -442,16 +442,27 @@ class YouTubeSeriesStore:
             vis = "private"
 
         report = scan_quality_and_safety(title, content)
+        auto_playlist_id = playlist_id.strip()
         if report["auto_reject"]:
             status = "rejected"
             auto_rejected = True
             reason = "Auto-rejected by safety audit: " + ", ".join(i["category"] for i in report["issues"] if i["severity"] in ("critical", "high"))
             intro, lessons, planner_src = None, [], "blocked_by_safety_audit"
         else:
-            intro, lessons, planner_src = plan_series_episodes(title, content, requested_lessons)
+            # Always let the LLM decide optimal lesson count between 5 and 15 (excluded Intro video).
+            intro, lessons, planner_src = plan_series_episodes(title, content, requested_count=None)
             status = "pending_approval"
             auto_rejected = False
             reason = ""
+            # Automatically create a dedicated YouTube playlist for this document's series
+            if not auto_playlist_id:
+                pl = create_youtube_playlist(
+                    title=title.strip(),
+                    description=f"Daily 1080p lesson series from Jinvexa: {title.strip()} ({len(lessons)} lessons + Intro).",
+                    privacy_status=vis,
+                )
+                if pl.get("created"):
+                    auto_playlist_id = pl["id"]
 
         with postgres_db.connection() as conn:
             with conn.cursor() as cur:
@@ -470,7 +481,7 @@ class YouTubeSeriesStore:
                     )
                     """,
                     (
-                        series_id, title.strip(), category.strip() or "General", playlist_id.strip(),
+                        series_id, title.strip(), category.strip() or "General", auto_playlist_id,
                         daily_publish_time.strip() or "18:30", voice_key, theme, vis, filename or "",
                         content or "", len(lessons), planner_src, status, auto_rejected,
                         json.dumps(report), reason, created_by, now, now,

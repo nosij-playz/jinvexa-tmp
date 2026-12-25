@@ -11,7 +11,12 @@ from Connectors.jinvexa.files_client import FilesContainerClient
 
 files_client = FilesContainerClient()
 from Connectors.jinvexa.youtube_store import youtube_store
-from Connectors.jinvexa.youtube_uploader import fetch_channel_analytics, youtube_credentials_status
+from Connectors.jinvexa.youtube_uploader import (
+    create_youtube_playlist,
+    delete_youtube_playlist,
+    fetch_channel_analytics,
+    youtube_credentials_status,
+)
 
 router = APIRouter(prefix="/jinvexa/youtube", tags=["jinvexa-youtube-connectors"])
 
@@ -36,6 +41,30 @@ class RejectReq(BaseModel):
 
 class ApproveReq(BaseModel):
     approved_by: str = "platform-admin"
+
+
+class PlaylistCreateReq(BaseModel):
+    title: str
+    description: str = ""
+    privacy_status: str = "public"
+
+
+@router.post("/playlists")
+def create_playlist(req: PlaylistCreateReq):
+    if not req.title.strip():
+        raise HTTPException(status_code=400, detail="Playlist title is required")
+    res = create_youtube_playlist(req.title, req.description, req.privacy_status)
+    if not res.get("created"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Could not create playlist"))
+    return res
+
+
+@router.delete("/playlists/{playlist_id}")
+def remove_playlist(playlist_id: str):
+    res = delete_youtube_playlist(playlist_id)
+    if not res.get("deleted"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Could not delete playlist"))
+    return res
 
 
 @router.get("/credentials-status")

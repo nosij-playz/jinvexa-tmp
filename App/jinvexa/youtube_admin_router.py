@@ -64,6 +64,22 @@ class ChatBody(BaseModel):
     top_k: int = 5
 
 
+class PlaylistBody(BaseModel):
+    title: str
+    description: str = ""
+    privacy_status: str = "public"
+
+
+@router.post("/playlists")
+async def create_yt_playlist(req: PlaylistBody, _admin: Dict[str, Any] = Depends(get_admin_user)):
+    return await run_in_threadpool(lambda: _handle(requests.post(f"{CONNECTORS_YT}/playlists", json=req.model_dump(), timeout=20)))
+
+
+@router.delete("/playlists/{playlist_id}")
+async def delete_yt_playlist(playlist_id: str, _admin: Dict[str, Any] = Depends(get_admin_user)):
+    return await run_in_threadpool(lambda: _handle(requests.delete(f"{CONNECTORS_YT}/playlists/{playlist_id}", timeout=20)))
+
+
 @router.get("/credentials-status")
 async def yt_credentials_status(_admin: Dict[str, Any] = Depends(get_admin_user)):
     return await run_in_threadpool(lambda: _handle(requests.get(f"{CONNECTORS_YT}/credentials-status", timeout=10)))

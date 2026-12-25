@@ -305,3 +305,49 @@ def fetch_channel_analytics(video_ids: Optional[List[str]] = None) -> Dict[str, 
     except Exception as exc:
         logger.warning("Failed to fetch YouTube analytics: %s", exc)
         return {"configured": True, "error": str(exc), "channel": None, "playlists": [], "videos": {}}
+
+
+def create_youtube_playlist(title: str, description: str = "", privacy_status: str = "public") -> Dict[str, Any]:
+    """Create a new YouTube playlist and return its id and metadata."""
+    status = youtube_credentials_status()
+    if not status["configured"]:
+        return {"created": False, "configured": False, "error": "YouTube OAuth credentials not configured."}
+    vis = (privacy_status or "public").strip().lower()
+    if vis not in {"public", "unlisted", "private"}:
+        vis = "public"
+    try:
+        yt = _build_service()
+        p = yt.playlists().insert(
+            part="snippet,status",
+            body={
+                "snippet": {"title": (title or "Jinvexa Course").strip()[:140], "description": (description or "").strip()[:4900], "defaultLanguage": "en"},
+                "status": {"privacyStatus": vis},
+            },
+        ).execute()
+        return {
+            "created": True,
+            "id": p["id"],
+            "title": p["snippet"]["title"],
+            "privacy": vis,
+            "url": f"https://www.youtube.com/playlist?list={p['id']}",
+        }
+    except Exception as exc:
+        logger.warning("Failed to create YouTube playlist %s: %s", title, exc)
+        return {"created": False, "error": str(exc)}
+
+
+def delete_youtube_playlist(playlist_id: str) -> Dict[str, Any]:
+    """Delete a YouTube playlist by ID."""
+    pid = (playlist_id or "").strip()
+    if not pid:
+        return {"deleted": False, "error": "Empty playlist_id"}
+    status = youtube_credentials_status()
+    if not status["configured"]:
+        return {"deleted": False, "configured": False, "error": "YouTube OAuth credentials not configured."}
+    try:
+        yt = _build_service()
+        yt.playlists().delete(id=pid).execute()
+        return {"deleted": True, "id": pid}
+    except Exception as exc:
+        logger.warning("Failed to delete YouTube playlist %s: %s", pid, exc)
+        return {"deleted": False, "id": pid, "error": str(exc)}
